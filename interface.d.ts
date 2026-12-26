@@ -1008,6 +1008,16 @@ export function playlist_name_update(
   params: { id: string | number; name: string } & RequestBaseConfig,
 ): Promise<Response>
 
+export function playlist_offline_song(
+  params: { id: string | number } & RequestBaseConfig,
+): Promise<
+  Response<{
+    code: number
+    message: string | null
+    data: { songName: string; reason: string }[]
+  }>
+>
+
 export function playlist_order_update(
   params: { ids: string } & RequestBaseConfig,
 ): Promise<Response>

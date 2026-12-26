@@ -17,6 +17,47 @@ describe('methods in module', () => {
   })
 })
 
+describe('playlist_offline_song', () => {
+  const offlineSongs = require('./module/playlist_offline_song')
+
+  it('exposes the playlist offline song route and library method', async () => {
+    const modules = await main.getModulesDefinitions(
+      require('path').join(__dirname, 'module'),
+    )
+    const entry = modules.find((m) => m.identifier === 'playlist_offline_song')
+    assert.strictEqual(entry.route, '/playlist/offline/song')
+    assert.strictEqual(entry.module, offlineSongs)
+    assert.strictEqual(typeof main.playlist_offline_song, 'function')
+  })
+
+  it('forwards the playlist id and cookie and preserves duplicate titles and reasons', async () => {
+    const data = [
+      { songName: 'Example', reason: '' },
+      { songName: 'Example', reason: 'Example reason' },
+    ]
+    const request = (uri, body, options) => {
+      assert.strictEqual(uri, '/api/playlist/offline/song/get/')
+      assert.deepStrictEqual(body, { playlistId: '123456789' })
+      assert.strictEqual(options.cookie, 'test=1')
+      return Promise.resolve({ body: { code: 200, data } })
+    }
+    const result = await offlineSongs(
+      { id: '123456789', cookie: 'test=1' },
+      request,
+    )
+    assert.deepStrictEqual(result.body.data, data)
+  })
+
+  it('accepts a numeric id and passes through an empty list', async () => {
+    const request = (uri, body) => {
+      assert.deepStrictEqual(body, { playlistId: 123 })
+      return Promise.resolve({ body: { code: 200, data: [] } })
+    }
+    const result = await offlineSongs({ id: 123 }, request)
+    assert.deepStrictEqual(result.body.data, [])
+  })
+})
+
 describe('summary_annual', () => {
   const summaryAnnual = require('./module/summary_annual')
   const base = '/api/activity/summary/annual'
