@@ -35,7 +35,9 @@ describe('playlist_offline_song', () => {
       { songName: 'Example', reason: '' },
       { songName: 'Example', reason: 'Example reason' },
     ]
+    let calls = 0
     const request = (uri, body, options) => {
+      calls++
       assert.strictEqual(uri, '/api/playlist/offline/song/get/')
       assert.deepStrictEqual(body, { playlistId: '123456789' })
       assert.strictEqual(options.cookie, 'test=1')
@@ -45,6 +47,7 @@ describe('playlist_offline_song', () => {
       { id: '123456789', cookie: 'test=1' },
       request,
     )
+    assert.strictEqual(calls, 1)
     assert.deepStrictEqual(result.body.data, data)
   })
 
@@ -55,6 +58,55 @@ describe('playlist_offline_song', () => {
     }
     const result = await offlineSongs({ id: 123 }, request)
     assert.deepStrictEqual(result.body.data, [])
+  })
+})
+
+describe('playlist_offline_song_entrance', () => {
+  const entrance = require('./module/playlist_offline_song_entrance')
+
+  it('exposes a separate route and library method', async () => {
+    const modules = await main.getModulesDefinitions(
+      require('path').join(__dirname, 'module'),
+    )
+    const entry = modules.find(
+      (m) => m.identifier === 'playlist_offline_song_entrance',
+    )
+    assert.strictEqual(entry.route, '/playlist/offline/song/entrance')
+    assert.strictEqual(entry.module, entrance)
+    assert.strictEqual(typeof main.playlist_offline_song_entrance, 'function')
+  })
+
+  for (const [id, forceState, time] of [
+    ['123456789', true, 1700000000000],
+    [123, false, 0],
+  ]) {
+    it(`passes through the entrance state for time=${time} in one request`, async () => {
+      const data = { show: true, forceState, time, url: 'https://example.com/' }
+      let calls = 0
+      const request = (uri, body, options) => {
+        calls++
+        assert.strictEqual(uri, '/api/playlist/offline/song/entrance/get')
+        assert.deepStrictEqual(body, {
+          playlistId: id,
+          ackTime: 0,
+          clientShowState: true,
+        })
+        assert.strictEqual(options.crypto, 'eapi')
+        assert.strictEqual(options.cookie, 'test=1')
+        return Promise.resolve({ body: { code: 200, data } })
+      }
+      const result = await entrance({ id, cookie: 'test=1' }, request)
+      assert.strictEqual(calls, 1)
+      assert.deepStrictEqual(result.body.data, data)
+    })
+  }
+
+  it('propagates an unavailable entrance without fabricating an empty result', async () => {
+    const error = { status: 404, body: { code: 404 } }
+    await assert.rejects(
+      entrance({ id: 123 }, () => Promise.reject(error)),
+      (err) => err === error,
+    )
   })
 })
 

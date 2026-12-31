@@ -1018,6 +1018,22 @@ export function playlist_offline_song(
   }>
 >
 
+export function playlist_offline_song_entrance(
+  params: { id: string | number } & RequestBaseConfig,
+): Promise<
+  Response<{
+    code: number
+    message?: string | null
+    data: {
+      show: boolean
+      forceState: boolean
+      /** 歌单级时间提示，不能用作单曲下架日期。 */
+      time: number
+      url?: string | null
+    }
+  }>
+>
+
 export function playlist_order_update(
   params: { ids: string } & RequestBaseConfig,
 ): Promise<Response>
