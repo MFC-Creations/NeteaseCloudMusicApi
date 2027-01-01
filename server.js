@@ -266,9 +266,13 @@ async function constructServer(moduleDefs) {
   app.use(
     cache(
       '2 minutes',
-      // checkToken 是一次性的，token 生成端点不能被响应缓存复用。
+      // checkToken 是一次性的，token 生成端点不能被响应缓存复用；
+      // IM 轮询 / 匹配事件是有状态的，也不能缓存。
       (req, res) =>
-        res.statusCode === 200 && !req.path.startsWith('/register/checktoken/'),
+        res.statusCode === 200 &&
+        !req.path.startsWith('/register/checktoken/') &&
+        !req.path.startsWith('/im/service/') &&
+        !req.path.startsWith('/listentogether/multi/match/poll'),
     ),
   )
 

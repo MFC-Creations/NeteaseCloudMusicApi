@@ -23,6 +23,9 @@ const createOption = (query, crypto = '', anticheat = 'none') => {
     // `anticheat` picks the token source; `checkToken` is only the fixed value.
     anticheat: resolveMode(anticheat, query),
     checkToken: query.checkToken || '',
+    // 一起听等接口会返回 15 位以上的 ID，需要按字符串回传
+    preserveBigInt:
+      query.preserveBigInt === true || query.preserveBigInt === 'true',
     headers: query.headers || {},
     timeout: query.timeout || 0,
   }
