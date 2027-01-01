@@ -418,6 +418,127 @@ node scripts/listen_together/replay.mjs data/lt-private.jsonl
 据此把模型改成：聊天取顶层 `text`、其余取 `serverExt.content`（对象或字符串都认），
 并新增 `applyPlayedSongs` 等能力；`test/listen-together-room-model.test.js` 里直接用这批真实帧当 fixture。
 
+### 5.12 旁观模式：模型不要求「你在房间里」
+
+实测（同一个公房，先退房再打）：**除 `status/get` 外，所有读取接口都不校验成员身份**。
+
+| 数据 | 不入房怎么拿 |
+|---|---|
+| 房况预览（在场的人、在播的歌） | `/listentogether/multi/landing/info/get` → `roomStatus` / `inviter` / `others[]` / `songData` |
+| 成员名单 | `/listentogether/multi/match/room/user/list` |
+| 全量队列 / 聊天历史 / 已播列表 | `wait/song/list` / `msg/history` / `played/song/list` |
+| 房间实时消息 | `/listentogether/multi/chatroom/token` 拿 `accId`+`token` → 云信 SDK 连上 → 收 30000/30005/30008/聊天 |
+
+实测旁观者（不是成员）90 秒收到 **11 帧**别人的实时消息——所以「只读旁观」完全成立，
+模型也不需要区分「我是成员」还是「我在旁观」。
+
+唯一拿不到的是 `status/get` 那份**权威快照**（它只认自己的房间），旁观时播放状态要靠
+`wait/song/list` + `room/user/info` + IM 的 30000 帧拼。
+
+代价与前提：都需要**有效登录态**（自己的账号），不是匿名可读；
+`chatroom/token` 校验出口 IP（内网/代理可能 `414 clientip invalid`）。
+
+> 对 demo 的意义：可以先做「旁观模式」——只要一个 roomId 就能把房间实时渲染出来，
+> 不必真的 join（join 会把自己算进成员、出现在别人的成员列表里）。
+> 模型已经能同时吃「快照 / 队列 / 成员 / 聊天 / IM」这五种来源，旁观只差 `status/get` 那一份。
+
+## 5.13 demo 的三种用法（2027-01-01 落地）
+
+`public/listen_together_multi/` 现在是一个**房间视图**，不是调试台：
+
+| 模式 | 怎么进 | 能看到什么 |
+|---|---|---|
+| **离线样例**（默认） | 打开页面即可，无需登录 | 归档里的脱敏样例（房间快照 + 6 种 IM 帧）走一遍完整渲染 |
+| **我的房间** | 登录后「拉快照」/ 匹配进房 | 自己的房间：播放进度、队列、成员、聊天、冷却 |
+| **旁观** | `?observe=<roomId>`，或填 roomId 点「旁观这个房间」 | **不加入房间**地看别人的房间：房况、在场的人、全量队列、聊天历史 |
+
+URL 参数：`?observe=<roomId>&chat=<chatRoomId>` 可以直接分享成旁观链接；
+再加 `&join=1` 会在旁观后直接尝试加入（**仍需先勾上「允许写操作」**）。
+
+### 写操作分层与「加入」的例外
+
+| 按钮 | 旁观态 | 说明 |
+|---|---|---|
+| 加入这个房间 / 候选行的「加入」 | ✅ 可用（只要写开关是开的） | 它是**从旁观切到成员**的动作，旁观态下不能禁 |
+| 发言 / 点赞当前歌 / 进匹配池 | ❌ 禁用 | 旁观别人的房间不该改动它 |
+
+写开关没开时全部写按钮禁用（徽标显示「只读模式」）；开了之后徽标显示
+「写操作已开启（旁观时只允许「加入」）」。
+
+### 从旁观进房间
+
+旁观是只读的，页面右上角的 **「加入这个房间」** 按钮才会真正进房（属于写操作，
+要先勾上「允许写操作」）。调用 `/listentogether/multi/match/ack`。
+
+> **`inviterUid` 要给有效 uid**：填 `0` 或不在房间里的 uid 会返回
+> `data.success=false` + `data.failedType="MULTI_ACK_MATCH_INVALID"`（实测；
+> 早前「服务端不校验」的说法有误）。demo 依次尝试
+> **落地页房主 → 房间成员里的任意一人 → 0**，取第一个成功的；
+> 房主 uid 来自 `landing/info` 的 `inviter.uid`，但它**可能是 null**，
+> 所以成员兜底很关键。加入成功后自动切到「我的房间」模式并开始心跳。
+
+### 匿名能看到什么（实测）
+
+不登录（无 `MUSIC_U`）时，上游的登录墙是硬的：
+
+| 接口 | 匿名 | 说明 |
+|---|---|---|
+| `/listentogether/multi/landing/info` | ✅ | 唯一能用的：房主、在场的人、在播的歌 |
+| `room/user/list`、`wait/song/list`、`msg/history`、`played/song/list`、`chatroom/token` | ❌ 301 | 都要登录态 |
+
+所以**匿名旁观 = 只能看落地页预览**（房况 + 在场的人 + 在播的歌）；成员全量、队列、
+聊天、IM 帧都需要登录。demo 会把每个接口的结果分别处理：能拿的 apply 进模型，
+拿不到的（301）单独列出来，不会一个失败就整体报错。
+
+> 浏览器 `fetch` 遇到 HTTP 301 **不会抛异常**（只把响应体交回来），所以
+> `api.mjs` 里显式判断了业务 `code`，否则「需要登录」会被当成「数据为空」。
+
+### 怎么判断登录态
+
+页面头部有一个登录态徽标，用 `/user/account`（上游 `/api/nuser/account/get`）判定：
+
+| 返回 | 结论 |
+|---|---|
+| `data.account.id` / `data.profile.userId` 非空 | 已登录（徽标显示 uid） |
+| `data.account.anonymousUser === true` | 游客（只有 `MUSIC_A`、没有 `MUSIC_U`） |
+| 都为空 / 接口 301 | 未登录 |
+
+**注意：未登录时 `/user/account` 也返回 `code=200`**，只是 id 为空——所以判据是
+「有没有 id」，不能只看 code。另一种（被动的）判据是受保护接口回 `301`：
+demo 在旁观时会把每个失败接口记下来，301 就意味着需要登录。
+
+### 已经在房间里怎么办
+
+页面加载时（登录态）会先查一次 `status/get`：
+
+- 已经在某个房间里 → 直接把那个房间显示出来（房间信息齐全），模式切「我的房间」，
+  并按成员模式启动心跳；日志提示「你已在房间 <roomId>（房主 …）」；
+- 不在任何房间 → 提示「你当前不在任何房间里」。
+
+**「退出房间」**按钮在房间头部（写操作，要先开写开关）：调用
+`/listentogether/multi/match/exit`，成功后清空模型、停掉定时同步、模式回到「未入房」。
+
+### 云信 SDK 的加载
+
+用**浏览器版 Chatroom 构建**（只要聊天室能力，比整包小一半）：
+
+```
+https://unpkg.com/@yxim/nim-web-sdk@9.21.21/dist/SDK/NIM_Web_Chatroom.js
+```
+
+- **版本钉死**（`@9.21.21`，不用 `@latest`）：`@latest` 会随上游发版漂移，demo 行为
+  会在没改代码的情况下变掉，出问题也不好复现。要升级就改 `js/im.mjs` 里这一处 +
+  重新验一遍 IM 链路。也可以 `?sdk=<url>` 指向自建/本地副本（离线或内网用）。
+- **全局名按构建不同**：`NIM_Web_Chatroom.js` 挂 `window.Chatroom`；整包
+  `NIM_Web_SDK.js` 挂 `window.SDK.Chatroom`。`js/im.mjs` 里两种都试。
+
+### 冷启动旁观拿不到 chatRoomId
+
+`landing/info` 不返回 `chatRoomId`，其它旁观接口也不返回（实测 `room/user/info`、
+`played/song/list`、`follow/listen/room/latest/info` 都没有）。所以**只填 roomId
+时连不上 IM**（也就收不到实时帧）；要么手动填 chatRoomId，要么用「进匹配池收候选」
+——匹配事件的 `ready` 里带 roomId + chatRoomId。
+
 ## 6. 目录结构与运行方式
 
 | 文件 | 职责 |

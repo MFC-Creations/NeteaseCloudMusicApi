@@ -3915,6 +3915,33 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 | `493` | 该歌曲无法多人一起听，换歌重试 |
 | `488` | 一起听已失效（心跳 / 状态接口） |
 
+#### 2.2 旁观：不加入房间也能读到什么
+
+实测：**除了 `status/get`，其余读取接口都不校验你是不是房间成员**——只要登录态有效，
+拿 roomId / chatRoomId 就能读到房间的公开状态，不用 `match/ack` 进房。
+
+| 接口 | 不入房 | 拿到什么 |
+|---|---|---|
+| `/listentogether/multi/landing/info/get` | ✅ | 分享落地页预览：`roomStatus`、`inviter`、`others[]`（在场的人 + 头像昵称）、`songData`（在播歌曲） |
+| `/listentogether/multi/match/room/user/list` | ✅ | 成员名单 `multiLtRoomUserDTOList` + `totalUserNum` |
+| `/listentogether/multi/match/room/user/info` | ✅ | 成员详情 `multiLtRoomUserDTO` + `songInfoVo` |
+| `/listentogether/multi/match/wait/song/list` | ✅ | 全量待播队列（可翻页） |
+| `/listentogether/multi/match/msg/history` | ✅ | 聊天历史（可翻页） |
+| `/listentogether/multi/match/played/song/list` | ✅ | 已播列表 |
+| `/listentogether/multi/mutual/follows/get/v2` | ✅ | 邀请面板（互关 / 推荐用户） |
+| `/listentogether/multi/chatroom/token` | ✅ | **云信 IM 凭据**（`accId` + `token`）→ 能连上聊天室收实时帧 |
+| `/listentogether/multi/chatroom/addr` | ✅ | 聊天室地址 |
+| `/listentogether/multi/chatroom/history` | ✅ 但空 | 原始 IM 历史拿不到（实测 `data: {}`），历史要走 `msg/history` |
+| `/listentogether/multi/match/status/get` | ❌ | 只返回**自己**的房间状态（不在房 → 空快照） |
+
+所以「只读旁观」是可行的：用 `landing/info` 看房况、用 `room/user/list` / `wait/song/list` /
+`msg/history` 拉静态数据、用 `chatroom/token` + 云信 SDK 连上聊天室收实时帧。
+代价是：`status/get` 那份「权威快照」拿不到（它绑定自己的房间），播放状态只能从
+`wait/song/list`、`room/user/info` 和 IM 的 30000 帧拼。
+
+> 前提都是**有效登录态**（自己的账号），不是匿名可读；`chatroom/token` 还会校验出口 IP，
+> 内网/代理出口可能返回 `yunxinCode: 414, clientip invalid`。
+
 #### 3. 多人一起听 - 取消匹配
 
 说明 : 退出匹配池。**仅取消"等待匹配"状态**，不会退出已加入的房间（已在房间需走 `/listentogether/multi/match/exit`）。

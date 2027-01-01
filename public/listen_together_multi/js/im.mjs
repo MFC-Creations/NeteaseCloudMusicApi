@@ -16,29 +16,68 @@
 /** 聊天室 appKey（与 mini 推送的 appKey 不同，别混）。 */
 export const CHATROOM_APP_KEY = '3a6a3e48f6854dfa4e4464f3bdaec3b4'
 
-/** 可替换的 SDK 地址；把 nim-web-sdk 下载到本地后改这里即可离线用。 */
-export const SDK_URL = 'https://unpkg.com/@yxim/nim-web-sdk@2.5.0/dist/NIM_BROWSER_SDK.js'
-
-const SDK_GLOBAL = 'NIM'
+/**
+ * 云信 **Chatroom 浏览器版** SDK。
+ *
+ * 只用聊天室能力，所以取最小的那份构建（整包 `NIM_Web_SDK.js` 还带 IM，
+ * 大一倍多）。
+ *
+ * **版本是钉死的**：`@latest` 会随上游发版漂移，demo 的行为就会在没有改代码的
+ * 情况下变掉，出问题也不好复现。要升级就改这一处 + 重新验一遍 IM 链路。
+ * 也可以用 `?sdk=<url>` 或 `window.LT_SDK_URL` 指向自建/本地副本。
+ */
+export const SDK_URL =
+  'https://unpkg.com/@yxim/nim-web-sdk@9.21.21/dist/SDK/NIM_Web_Chatroom.js'
 
 let sdkPromise = null
 
-/** 加载 SDK（只加载一次）。 */
+/**
+ * 找到 Chatroom 类。不同构建暴露的全局名不一样：
+ * - `NIM_Web_Chatroom.js`（浏览器版）→ `window.Chatroom`
+ * - `NIM_Web_SDK.js`（整包）→ `window.SDK.Chatroom`
+ * - `NIM_Web_NIM.js` → 没有聊天室
+ * 所以按顺序都试一遍。
+ */
+function resolveChatroomClass() {
+  const scope = typeof window !== 'undefined' ? window : {}
+  if (scope.Chatroom && typeof scope.Chatroom.getInstance === 'function') {
+    return scope.Chatroom
+  }
+  if (scope.SDK && scope.SDK.Chatroom) return scope.SDK.Chatroom
+  if (scope.NIM && scope.NIM.Chatroom) return scope.NIM.Chatroom
+  return null
+}
+
+/** 加载 SDK（只加载一次）。地址可被 `window.LT_SDK_URL` 覆盖。 */
 function loadSdk() {
   if (sdkPromise) return sdkPromise
+  const url =
+    (typeof window !== 'undefined' && window.LT_SDK_URL) || SDK_URL
   sdkPromise = new Promise((resolve, reject) => {
-    if (typeof window !== 'undefined' && window[SDK_GLOBAL]) {
-      resolve(window[SDK_GLOBAL])
+    const existing = resolveChatroomClass()
+    if (existing) {
+      resolve(existing)
       return
     }
     const script = document.createElement('script')
-    script.src = SDK_URL
+    script.src = url
     script.async = true
     script.onload = () => {
-      if (window[SDK_GLOBAL]) resolve(window[SDK_GLOBAL])
-      else reject(new Error('NIM SDK 加载后没有暴露全局对象'))
+      const klass = resolveChatroomClass()
+      if (klass) resolve(klass)
+      else
+        reject(
+          new Error(
+            'SDK 加载了但没找到 Chatroom（全局名对不上）：' + url,
+          ),
+        )
     }
-    script.onerror = () => reject(new Error('NIM SDK 加载失败：' + SDK_URL))
+    script.onerror = () =>
+      reject(
+        new Error(
+          'NIM SDK 加载失败：' + url + '（网络不通就把它下到本地再用 ?sdk= 指过去）',
+        ),
+      )
     document.head.appendChild(script)
   })
   return sdkPromise
@@ -85,13 +124,13 @@ export function createImConnection(handlers = {}) {
     }
 
     emitStatus('loading')
-    const sdk = await loadSdk()
+    const Chatroom = await loadSdk()
 
     // 旧实例的回调必须先失效，否则重连后旧房间的消息会写进新房间
     dispose('reconnect')
 
     const mine = ++generation
-    const instance = sdk.Chatroom.getInstance({
+    const instance = Chatroom.getInstance({
       appKey: CHATROOM_APP_KEY,
       account: accId,
       token,

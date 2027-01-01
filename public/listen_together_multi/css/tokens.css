@@ -51,34 +51,67 @@ header.site-header .sub {
   font-size: 13px;
 }
 
-.note {
-  margin: 16px 0;
-  padding: 12px 14px;
+.block {
+  background: var(--panel);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--accent-soft);
-  font-size: 13px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
 }
 
-.note strong {
-  display: block;
-  margin-bottom: 2px;
+.block h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
-.toolbar {
+.block .value {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.block .meta {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-family: var(--mono);
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.head-block {
+  background: linear-gradient(180deg, #fff, #fbfbfc);
+}
+
+.row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  margin: 16px 0;
+  margin-bottom: 8px;
+  min-width: 0;
 }
 
-.toolbar .sep {
-  width: 1px;
-  height: 22px;
-  background: var(--border);
-  margin: 0 4px;
+.row:last-child {
+  margin-bottom: 0;
+}
+
+input[type='text'] {
+  flex: 1 1 220px;
+  min-width: 160px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-family: var(--mono);
+}
+
+input[type='text']:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: transparent;
 }
 
 button {
@@ -97,30 +130,32 @@ button:hover {
   background: #f0f0f2;
 }
 
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: var(--code-bg);
+}
+
+button:disabled:hover {
+  background: var(--code-bg);
+}
+
+.write-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  border: 1px solid #f3c9c6;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+}
+
 button.primary {
   background: var(--fg);
   color: var(--panel);
   border-color: var(--fg);
-}
-
-button.primary:hover {
-  opacity: 0.85;
-}
-
-input[type='text'] {
-  flex: 1 1 320px;
-  min-width: 220px;
-  padding: 7px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  font-size: 13px;
-  font-family: var(--mono);
-}
-
-input[type='text']:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-  border-color: transparent;
 }
 
 .grid {
@@ -129,45 +164,207 @@ input[type='text']:focus {
   gap: 16px;
 }
 
-.block {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px 18px;
+.grid .wide {
+  grid-column: 1 / -1;
 }
 
-.block h3 {
-  margin: 0 0 8px;
-  font-size: 14px;
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  border: 1px solid #f3c9c6;
+  color: var(--accent);
+  font-size: 12px;
   font-weight: 600;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
 }
 
-.block h3 .tag {
-  font-size: 11px;
+.badge.ok {
+  background: var(--ok-soft);
+  border-color: #b7e6b7;
+  color: var(--ok);
+}
+
+.badge.warn {
+  background: var(--warn-soft);
+  border-color: #ffeeba;
+  color: var(--warn);
+}
+
+.rid {
+  font-family: var(--mono);
+  font-size: 13px;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin: 10px 0 4px;
+}
+
+.progress .bar {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.4s linear;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 13px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* 候选房号：roomId 很长，独占一行并允许任意位置换行 */
+.list li.candidate {
+  align-items: flex-start;
+}
+
+.list li.candidate .croom {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.list li.candidate .qm {
+  flex: 1 1 100%;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.list li.candidate button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.list li:last-child {
+  border-bottom: none;
+}
+
+.list li.empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.list .qt {
   font-weight: 500;
-  padding: 1px 8px;
+  min-width: 0;
+}
+
+.list .qa,
+.list .qm,
+.list .mm {
+  color: var(--muted);
+  font-size: 12px;
+  font-family: var(--mono);
+}
+
+.list .cover {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--code-bg);
+  flex: 0 0 auto;
+}
+
+.list .cover.big {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+}
+
+.nowplaying {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.nowplaying .np-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.list .avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--code-bg);
+}
+
+.list .mn {
+  font-weight: 500;
+}
+
+.list.chat li {
+  flex-wrap: wrap;
+}
+
+.list .cu {
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 88px;
+}
+
+.list .ct {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.list .cs {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.list .cTime {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+
+.list li.interaction .ct {
+  color: var(--accent);
+}
+
+.list li.emoji .ct {
+  color: var(--ok);
+}
+
+.tag {
+  display: inline-block;
+  padding: 2px 10px;
   border-radius: 20px;
   background: var(--code-bg);
   border: 1px solid var(--border);
   color: var(--muted);
-}
-
-.block .value {
-  margin: 0;
-  font-size: 14px;
-  word-break: break-word;
-}
-
-.block .meta {
-  margin: 6px 0 0;
-  color: var(--muted);
   font-size: 12px;
-  font-family: var(--mono);
-  word-break: break-all;
-  white-space: pre-wrap;
+  margin-right: 4px;
 }
 
 pre.code {
@@ -187,7 +384,7 @@ pre.code {
 
 .log {
   margin-top: 8px;
-  max-height: 240px;
+  max-height: 200px;
   overflow: auto;
   font-family: var(--mono);
   font-size: 12px;
@@ -200,6 +397,12 @@ pre.code {
 
 .log-line.err {
   color: var(--accent);
+}
+
+details summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 footer.site-footer {

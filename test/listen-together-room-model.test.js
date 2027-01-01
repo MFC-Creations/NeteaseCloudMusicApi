@@ -958,3 +958,79 @@ describe('room model · 公房 IM 帧（真实）', () => {
     assert.deepStrictEqual(message.song.artists, ['PHONO RECORDS'])
   })
 })
+
+describe('room model · 旁观模式', () => {
+  const landingBody = {
+    code: 200,
+    data: {
+      roomStatus: 'AVAILABLE',
+      inviter: { uid: 10000001, nickname: '听众A', avatar: 'http://x/a.jpg' },
+      others: [
+        { uid: 10000002, nickname: '听众B', avatar: 'http://x/b.jpg' },
+        { uid: 10000003, nickname: '听众C', avatar: 'http://x/c.jpg' },
+      ],
+      artistRoomInfo: null,
+      songData: { id: 3353550685, name: 'big song', duration: 695040 },
+      expire: null,
+    },
+  }
+
+  it('applies the landing preview as an observer', () => {
+    const room = model.createRoom()
+    const result = model.applyLandingInfo(room, landingBody, {
+      now: 1000,
+      roomId: 'sample_room_0001',
+    })
+
+    assert.ok(result.changed.includes('roomId'))
+    assert.strictEqual(room.roomId, 'sample_room_0001')
+    assert.strictEqual(room.mode, 'observer')
+    assert.strictEqual(room.roomStatus, 'AVAILABLE')
+    assert.strictEqual(room.members.list.length, 3)
+    assert.strictEqual(room.members.onlineCount, 3)
+    assert.strictEqual(room.inviterUid, '10000001')
+    assert.strictEqual(room.inviterNickname, '听众A')
+    assert.strictEqual(room.playback.song.songId, '3353550685')
+    assert.strictEqual(room.playback.songMeta.title, 'big song')
+    assert.strictEqual(room.playback.songMeta.duration, 695040)
+    // 旁观拿不到房型字段
+    assert.strictEqual(room.roomType, '')
+    assert.strictEqual(room.meta.sources.identity.source, 'landing/info')
+  })
+
+  it('keeps the observer mode when the members list arrives later', () => {
+    const room = model.createRoom()
+    model.applyLandingInfo(room, landingBody, {
+      now: 1000,
+      roomId: 'sample_room_0001',
+    })
+    model.applyMembers(
+      room,
+      {
+        code: 200,
+        data: {
+          totalUserNum: 8,
+          multiLtRoomUserDTOList: [
+            { userId: '10000002', nickname: '听众B', leave: false },
+          ],
+        },
+      },
+      { now: 1100 },
+    )
+    assert.strictEqual(room.mode, 'observer')
+    assert.strictEqual(room.members.total, 8)
+    assert.strictEqual(room.members.complete, true)
+  })
+
+  it('estimates the playback progress from the sampling time', () => {
+    const room = model.createRoom()
+    room.playback.song = { songId: '1', songBizId: '2', rcmdUid: '3' }
+    room.playback.playedTime = 302268 // 毫秒
+    room.playback.songDuration = 695040
+    room.playback.sampledAt = 1000
+
+    const view = model.selectView(room, 1000 + 5000)
+    assert.strictEqual(view.nowPlaying.playedTime, 307268)
+    assert.ok(view.nowPlaying.ratio > 0.44 && view.nowPlaying.ratio < 0.45)
+  })
+})

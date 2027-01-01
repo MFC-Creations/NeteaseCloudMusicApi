@@ -79,8 +79,12 @@ const setIf = (target, key, value) => {
 export function createRoom(init = {}) {
   const room = {
     // ── 身份 ────────────────────────────────────────────────
+    mode: 'none',          // none / member（自己在房里）/ observer（只旁观）/ sample
+    roomStatus: '',        // landing/info 的 roomStatus（AVAILABLE / …）
     roomId: '',
     chatRoomId: '',
+    inviterUid: '',
+    inviterNickname: '',
     roomType: '', // MULTI_MATCH_SONG / FOLLOW_LISTEN
     roomBizType: 0, // 1 私密 / 2 公开 / 3 匹配房
     specialOperate: false, // 特殊房：走 /multi/special/*
@@ -97,6 +101,7 @@ export function createRoom(init = {}) {
       playedTime: 0,
       songDuration: 0,
       startedAt: 0,
+      sampledAt: 0,         // 上次拿到 playedTime 的本地时间（用于推算进度）
       zanCnt: 0,
       waitSongCount: 0,
       version: 0, // roomPlaySongInfo.version，单调递增
@@ -129,6 +134,7 @@ export function createRoom(init = {}) {
     // ── 元信息 ──────────────────────────────────────────────
     meta: {
       updatedAt: 0,
+      mode: 'member',
       sources: {}, // { 字段组: { source, at } }
       flags: {
         membersPartial: false,
@@ -251,6 +257,7 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
     const song = normalizeSong(play.playSong)
     if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
     if (setIf(room.playback, 'playedTime', num(play.playedTime))) {
+      room.playback.sampledAt = ctx.now || 0
       changed.push('playback.playedTime')
     }
     if (setIf(room.playback, 'songDuration', num(play.songDuration))) {
@@ -332,6 +339,11 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
     if (setIf(room, 'alg', str(info.alg))) changed.push('alg')
   }
 
+  // 拿到 status/get 快照 = 自己在这个房间里（离线样例可以显式指定其它 mode）。
+  // 没有快照（不在房）时不要把模式改成 member。
+  const mode = ctx.mode || (info.roomId ? 'member' : room.mode)
+  if (setIf(room, 'mode', mode)) changed.push('mode')
+  room.meta.mode = mode
   markSource(room, 'identity', ctx.source || 'status/get', ctx)
   markSource(room, 'cooldown', ctx.source || 'status/get', ctx)
   markSource(room, 'playback', ctx.source || 'status/get', ctx)
@@ -340,6 +352,81 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
   markSource(room, 'permissions', ctx.source || 'status/get', ctx)
 
   return { changed, skipped }
+}
+
+/**
+ * 应用分享落地页预览（`landing/info`）——**旁观模式的入口**。
+ *
+ * 这是唯一「不用加入房间」就能拿到的房况信息：房主、在场的人、在播的歌。
+ * 注意它**不含 chatRoomId**：冷启动旁观只有 roomId 时拿不到聊天室号，
+ * 也就连不上 IM（要么手动填，要么先匹配一次拿到 ready 事件里的 chatRoomId）。
+ *
+ * @param {object} room
+ * @param {object} body `{ code, data: { roomStatus, inviter, others[], songData } }`
+ * @param {{ now?: number, source?: string, roomId?: string }} [ctx]
+ */
+export function applyLandingInfo(room, body, ctx = {}) {
+  const changed = []
+  const data = (body && body.data) || {}
+
+  if (ctx.roomId) {
+    if (setIf(room, 'roomId', str(ctx.roomId))) changed.push('roomId')
+  }
+  if (setIf(room, 'roomStatus', str(data.roomStatus))) changed.push('roomStatus')
+  // 房主 uid：加入房间时当 inviterUid 用（服务端不校验，但填对更保险）
+  if (data.inviter) {
+    if (setIf(room, 'inviterUid', idStr(data.inviter.uid))) changed.push('inviterUid')
+    if (setIf(room, 'inviterNickname', str(data.inviter.nickname))) {
+      changed.push('inviterNickname')
+    }
+  }
+
+  // 房主 + 在场的人：这是旁观时唯一能拿到的成员信息（快照给的是子集）
+  const people = []
+  const inviter = normalizeUser(data.inviter)
+  if (inviter) people.push(inviter)
+  for (const other of arr(data.others)) {
+    const user = normalizeUser(other)
+    if (user) people.push(user)
+  }
+  if (people.length) {
+    room.members.list = mergeMembers(room.members.list, people)
+    changed.push('members.list(landing)')
+    // 落地页的 others 就是此刻在场的人，旁观时没有 onlineNums，用它兜底
+    if (!room.members.onlineCount) {
+      room.members.onlineCount = people.length
+      changed.push('members.onlineCount(landing)')
+    }
+  }
+
+  // 在播的歌：落地页只给歌名与时长，没有 songBizId
+  const song = data.songData || {}
+  if (song.id) {
+    const current = room.playback.song || {}
+    if (setIf(room.playback, 'song', { ...current, songId: idStr(song.id) })) {
+      changed.push('playback.song')
+    }
+    if (!room.playback.songMeta && song.name) {
+      room.playback.songMeta = {
+        title: str(song.name),
+        artists: [],
+        album: '',
+        coverUrl: '',
+        duration: num(song.duration),
+      }
+      room.meta.flags.songMetaMissing = false
+      changed.push('playback.songMeta')
+    }
+  }
+
+  // 旁观模式：只有落地页信息，没有 status/get 快照
+  const mode = ctx.mode || 'observer'
+  if (setIf(room, 'mode', mode)) changed.push('mode')
+  room.meta.mode = mode
+
+  markSource(room, 'identity', ctx.source || 'landing/info', ctx)
+  markSource(room, 'members', ctx.source || 'landing/info', ctx)
+  return { changed, skipped: [] }
 }
 
 /**
@@ -921,14 +1008,28 @@ export function describe(room) {
  *
  * @param {object} room
  */
-export function selectView(room) {
+export function selectView(room, now = Date.now()) {
   const play = room.playback
-  const current = play.song
-  const queue = room.queue.items.filter(
-    (item) => !current || item.bizId !== current.songBizId,
+  // playedTime / songDuration 都是**毫秒**；用本地时钟从采样时刻外推，
+  // 避免进度条一跳一跳。
+  const sampledAt = play.sampledAt || 0
+  const elapsedMs = sampledAt ? Math.max(0, now - sampledAt) : 0
+  const playedTime = Math.min(
+    play.playedTime + elapsedMs,
+    play.songDuration ? play.songDuration : play.playedTime + elapsedMs,
   )
+  const current = play.song
+  const queue = room.queue.items.filter((item) => {
+    if (!current) return true
+    // 旁观模式只有 songId（没有 songBizId），两个都比一下
+    if (current.songBizId && item.bizId === current.songBizId) return false
+    if (!current.songBizId && current.songId && item.songId === current.songId) return false
+    return true
+  })
   return {
     identity: {
+      mode: room.mode,
+      roomStatus: room.roomStatus,
       roomId: room.roomId,
       chatRoomId: room.chatRoomId,
       roomType: room.roomType,
@@ -942,16 +1043,23 @@ export function selectView(room) {
       songId: current ? current.songId : '',
       songBizId: current ? current.songBizId : '',
       title: play.songMeta ? play.songMeta.title : '',
+      coverUrl: play.songMeta ? play.songMeta.coverUrl : '',
       artists: play.songMeta ? play.songMeta.artists : [],
       coverUrl: play.songMeta ? play.songMeta.coverUrl : '',
-      playedTime: play.playedTime,
+      playedTime,
+      playedTimeSampled: play.playedTime,
       songDuration: play.songDuration,
+      ratio:
+        play.songDuration > 0
+          ? Math.min(1, Math.max(0, playedTime / play.songDuration))
+          : 0,
       zanCnt: play.zanCnt,
       waitSongCount: play.waitSongCount,
       version: play.version,
     },
     queue,
     queueComplete: room.queue.complete,
+    queuePreview: play.nextSongs,
     played: room.played.items,
     playedComplete: room.played.complete,
     members: room.members.list,

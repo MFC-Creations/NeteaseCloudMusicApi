@@ -11,6 +11,22 @@ export const state = {
   cookie: '',
 }
 
+/**
+ * 上游的业务错误码要当成失败处理。
+ *
+ * 注意：浏览器的 `fetch` 在 HTTP 301/400 这类状态码上**不会抛异常**，
+ * 只是把响应体交回来（我们的服务端会把上游的 code 原样透出），
+ * 所以不显式判断的话，「需要登录」会被误当成「数据为空」。
+ */
+const ensureOk = (body) => {
+  if (body && typeof body.code === 'number' && body.code !== 200) {
+    const error = new Error(body.msg || body.message || `code=${body.code}`)
+    error.body = body
+    throw error
+  }
+  return body
+}
+
 /** 需要登录的接口统一带上 cookie。 */
 function auth(params) {
   if (!state.cookie) return params
@@ -27,11 +43,14 @@ export async function get(path, params = {}) {
   const url = `${path}?${query.toString()}`
   const response = await fetch(url, { credentials: 'include' })
   const text = await response.text()
+  let body
   try {
-    return JSON.parse(text)
+    body = JSON.parse(text)
   } catch {
-    return { code: response.status, msg: text.slice(0, 200) }
+    body = { code: response.status, msg: text.slice(0, 200) }
   }
+  // 业务错误码当成失败抛出去（否则「需要登录」会被误当成空数据）
+  return ensureOk(body)
 }
 
 /** 特殊房（specialOperate=true）要走 /multi/special/*，其余走 /multi/match/*。 */
@@ -40,6 +59,18 @@ const roomPath = (specialOperate) =>
 
 // ── 房间状态 ────────────────────────────────────────────────
 export const statusGet = () => get('/listentogether/multi/match/status/get')
+
+/**
+ * 查账号信息——用来判断登录态。
+ *
+ * 注意：**未登录时这个接口也返回 code=200**，只是 `data.account.id` /
+ * `data.profile.userId` 为空；游客（有 MUSIC_A、无 MUSIC_U）会带
+ * `data.account.anonymousUser = true`。所以判据是「有没有 id」，不是 code。
+ */
+export const userAccount = () => get('/user/account')
+
+/** 严格模式：业务 code 非 200 一律当失败（浏览器 fetch 不会因 4xx 抛异常）。 */
+export const getStrict = (path, params) => get(path, params).then(ensureOk)
 
 export const heartbeat = (roomId) =>
   get('/listentogether/multi/match/heartbeat', { roomId })
@@ -53,6 +84,9 @@ export const waitSongList = (roomId, page) =>
 
 export const roomUserList = (roomId) =>
   get('/listentogether/multi/match/room/user/list', { roomId })
+
+export const landingInfo = (roomId, inviterUid = '0') =>
+  get('/listentogether/multi/landing/info', { roomId, inviterUid })
 
 export const roomUserInfo = (roomId, userId) =>
   get('/listentogether/multi/match/room/user/info', { roomId, userId })
@@ -99,3 +133,36 @@ export const chatSend = (payload) =>
 
 export const roomCreate = (payload) =>
   get('/listentogether/multi/room/create', payload)
+
+/**
+ * 旁观一个房间：房况 / 成员 / 队列 / 聊天历史，**全部不需要加入房间**。
+ * （唯一成员限定的是 status/get，它只认自己的房。）
+ *
+ * @param {string} roomId
+ */
+export async function observeRoom(roomId) {
+  const jobs = {
+    landing: () => landingInfo(roomId),
+    members: () => roomUserList(roomId),
+    queue: () => waitSongList(roomId, { size: 50 }),
+    chat: () => msgHistory(roomId, { direction: 0, size: 50 }),
+  }
+  const entries = await Promise.all(
+    Object.entries(jobs).map(async ([name, run]) => {
+      try {
+        return [name, { ok: true, body: await run() }]
+      } catch (error) {
+        const body = (error && error.body) || {}
+        return [
+          name,
+          {
+            ok: false,
+            code: body.code,
+            msg: body.msg || body.message || (error && error.message) || '失败',
+          },
+        ]
+      }
+    }),
+  )
+  return Object.fromEntries(entries)
+}

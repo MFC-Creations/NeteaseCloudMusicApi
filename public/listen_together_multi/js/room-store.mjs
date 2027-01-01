@@ -39,7 +39,7 @@ export function createStore() {
     /**
      * 应用一次接口响应。
      *
-     * @param {'status'|'heartbeat'|'queue'|'members'|'played'|'chat'|'match'|'im'|'songMeta'} kind
+     * @param {'status'|'landing'|'heartbeat'|'queue'|'members'|'played'|'chat'|'match'|'im'|'songMeta'} kind
      * @param {object} payload 上游响应体或消息
      * @param {{ now?: number, source?: string }} [ctx]
      */
@@ -48,6 +48,9 @@ export function createStore() {
       switch (kind) {
         case 'status':
           result = model.applyStatusSnapshot(room, payload, ctx)
+          break
+        case 'landing':
+          result = model.applyLandingInfo(room, payload, ctx)
           break
         case 'heartbeat':
           result = model.applyHeartbeat(room, payload, ctx)
