@@ -4,9 +4,11 @@ const assert = require('assert')
 // 更老的 Node 退回动态 import（用 Function 构造，避开 espower 的解析器）。
 let model
 let storeModule
+let sync
 try {
   model = require('../public/listen_together_multi/js/room-model.mjs')
   storeModule = require('../public/listen_together_multi/js/room-store.mjs')
+  sync = require('../public/listen_together_multi/js/sync.mjs')
 } catch (error) {
   const dynamicImport = new Function('specifier', 'return import(specifier)')
   before(async () => {
@@ -16,6 +18,7 @@ try {
     storeModule = await dynamicImport(
       '../public/listen_together_multi/js/room-store.mjs',
     )
+    sync = await dynamicImport('../public/listen_together_multi/js/sync.mjs')
   })
 }
 
@@ -1032,5 +1035,54 @@ describe('room model · 旁观模式', () => {
     const view = model.selectView(room, 1000 + 5000)
     assert.strictEqual(view.nowPlaying.playedTime, 307268)
     assert.ok(view.nowPlaying.ratio > 0.44 && view.nowPlaying.ratio < 0.45)
+  })
+})
+
+describe('sync math', () => {
+  it('estimates the server position with the round-trip midpoint', () => {
+    const { computeServerNow, needHardSeek, deviation } = sync
+    const tSend = 1000000
+    const rtt = 400
+    const now = tSend + 1000
+
+    // 服务端说播了 30s，请求往返 400ms → 采样约在 t_send+200ms
+    const target = computeServerNow({
+      playedTime: 30000,
+      sampledAt: tSend,
+      sampledRtt: rtt,
+      now,
+    })
+    assert.ok(Math.abs(target - 30.8) < 0.001, 'target=' + target)
+    // 本地 30.9s 比服务端估计的 30.8s 靠前 0.1s → 不用硬 seek
+    assert.ok(Math.abs(deviation({ target, local: 30.9 }) + 0.1) < 0.001)
+    assert.strictEqual(needHardSeek({ target, local: 30.9 }), false)
+    // 本地落后 2.8s → 硬 seek
+    assert.strictEqual(needHardSeek({ target, local: 28 }), true)
+  })
+
+  it('refuses to trust a stale sample', () => {
+    const { computeServerNow } = sync
+    const tSend = 1000000
+    assert.strictEqual(
+      computeServerNow({
+        playedTime: 30000,
+        sampledAt: tSend,
+        sampledRtt: 0,
+        now: tSend + 60000,
+      }),
+      null,
+    )
+  })
+
+  it('predicts the next song from the server queue', () => {
+    const { predictNext } = sync
+    const queue = [{ songId: '2' }, { songId: '3' }]
+    // 当前歌不在队列里 → 队首就是下一首
+    assert.strictEqual(predictNext(queue, '1').songId, '2')
+    // 当前歌在队列里 → 取它**之后**那首
+    assert.strictEqual(predictNext(queue, '2').songId, '3')
+    // 当前歌是队尾 → 没有下一首
+    assert.strictEqual(predictNext(queue, '3'), null)
+    assert.strictEqual(predictNext([], '1'), null)
   })
 })

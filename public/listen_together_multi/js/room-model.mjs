@@ -64,6 +64,21 @@ const idStr = (value) => {
   return String(value)
 }
 
+/**
+ * 记录一次进度采样。
+ *
+ * 服务端的 playedTime 是在请求往返途中采到的，采样时刻估计取**往返中点**：
+ *   采样时刻 ≈ t_send + RTT/2
+ * 所以「服务端此刻播到」= playedTime + (now - t_send) - RTT/2。
+ * IM 推送帧没有往返，用到达时刻当采样时刻（RTT = 0）。
+ */
+const markSample = (room, ctx = {}) => {
+  const tSend = ctx.tSend || ctx.now || 0
+  const tRecv = ctx.tRecv || ctx.now || tSend
+  room.playback.sampledAt = tSend
+  room.playback.sampledRtt = Math.max(0, tRecv - tSend)
+}
+
 const setIf = (target, key, value) => {
   if (value === undefined || value === null) return false
   if (target[key] === value) return false
@@ -257,7 +272,7 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
     const song = normalizeSong(play.playSong)
     if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
     if (setIf(room.playback, 'playedTime', num(play.playedTime))) {
-      room.playback.sampledAt = ctx.now || 0
+      markSample(room, ctx)
       changed.push('playback.playedTime')
     }
     if (setIf(room.playback, 'songDuration', num(play.songDuration))) {
@@ -787,6 +802,7 @@ export function applyImMessage(room, message, ctx = {}) {
       }
       if (payload.playedTime !== undefined) {
         room.playback.playedTime = num(payload.playedTime)
+        markSample(room, ctx)
         changed.push('playback.playedTime')
       }
       if (payload.startTime !== undefined) {
@@ -1010,13 +1026,16 @@ export function describe(room) {
  */
 export function selectView(room, now = Date.now()) {
   const play = room.playback
-  // playedTime / songDuration 都是**毫秒**；用本地时钟从采样时刻外推，
-  // 避免进度条一跳一跳。
+  // playedTime / songDuration 都是**毫秒**。
+  // 服务端进度是在请求往返途中采到的，用**往返中点**当采样时刻来外推：
+  //   目标 = playedTime + (now - t_send) - RTT/2
   const sampledAt = play.sampledAt || 0
   const elapsedMs = sampledAt ? Math.max(0, now - sampledAt) : 0
+  const rttHalf = (play.sampledRtt || 0) / 2
+  const estimated = play.playedTime + elapsedMs - rttHalf
   const playedTime = Math.min(
-    play.playedTime + elapsedMs,
-    play.songDuration ? play.songDuration : play.playedTime + elapsedMs,
+    estimated,
+    play.songDuration ? play.songDuration : estimated,
   )
   const current = play.song
   const queue = room.queue.items.filter((item) => {

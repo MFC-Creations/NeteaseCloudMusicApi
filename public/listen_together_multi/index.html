@@ -28,7 +28,6 @@
         </div>
         <p class="meta" id="room-meta"></p>
         <p class="meta" id="sync-status"></p>
-        <p class="meta" id="im-status">IM idle</p>
       </section>
 
       <section class="block">
@@ -48,6 +47,14 @@
           <input type="text" id="chat-text" placeholder="要发的消息（写操作）" />
           <button data-action="chatSend" data-write="1">发言</button>
           <button data-action="likeSong" data-write="1">点赞当前歌</button>
+        </div>
+        <div class="row">
+          <input type="text" id="create-song-id" placeholder="建房：初始歌曲 id" />
+          <select id="create-type">
+            <option value="1">私房</option>
+            <option value="2">公房</option>
+          </select>
+          <button data-action="createRoom" data-write="1">创建房间</button>
         </div>
         <div class="row">
           <input type="text" id="song-id" placeholder="匹配用歌曲 id" />
@@ -70,18 +77,43 @@
         </div>
       </section>
 
+      <section class="block" id="invite-panel" hidden>
+        <h3>邀请你一起听</h3>
+        <p class="value" id="invite-title"></p>
+        <p class="meta" id="invite-meta"></p>
+        <div class="row">
+          <button data-action="inviteJoin" data-write="1" data-observer-ok="1">加入这个房间</button>
+          <span class="meta" id="invite-hint"></span>
+        </div>
+      </section>
+
       <div class="grid">
-        <section class="block wide">
-          <h3>正在播放</h3>
+        <section class="block wide" id="player-panel">
+          <h3>本地播放 <span class="tag" id="im-status">IM idle</span></h3>
           <div class="nowplaying">
             <img class="cover big" id="song-cover" alt="" />
             <div class="np-info">
-              <p class="value" id="song-title">—</p>
-          <p class="meta" id="song-artists"></p>
-          <div class="progress">
-            <div class="bar" id="song-progress"></div>
+              <p class="value" id="player-song">（没有正在放的歌）</p>
+              <p class="meta" id="player-meta"></p>
+              <div class="row">
+                <button data-action="playToggle" id="play-toggle">播放</button>
+                <button data-action="forceSync" id="force-sync">强制同步</button>
+                <input type="range" id="volume" min="0" max="100" value="80" />
+              </div>
+            </div>
           </div>
-          <p class="meta" id="song-progress-text"></p>
+        </section>
+
+        <section class="block wide">
+          <h3>房间进度（服务端）</h3>
+          <div class="nowplaying">
+            <div class="np-info">
+              <p class="value" id="song-title">—</p>
+              <p class="meta" id="song-artists"></p>
+              <div class="progress">
+                <div class="bar" id="song-progress"></div>
+              </div>
+              <p class="meta" id="song-progress-text"></p>
               <p class="meta" id="song-meta"></p>
             </div>
           </div>
@@ -97,6 +129,19 @@
           <h3>待播队列</h3>
           <ul class="list" id="queue-list"></ul>
           <p class="meta" id="queue-meta"></p>
+          <div class="row">
+            <input type="text" id="add-song-id" placeholder="加歌：歌曲 id" />
+            <button data-action="addSong" data-write="1">加歌</button>
+          </div>
+        </section>
+
+        <section class="block">
+          <h3>已播列表</h3>
+          <ul class="list" id="played-list"></ul>
+          <p class="meta" id="played-meta"></p>
+          <div class="row">
+            <button data-action="played">刷新已播</button>
+          </div>
         </section>
 
         <section class="block wide">

@@ -108,6 +108,11 @@ input[type='text'] {
   font-family: var(--mono);
 }
 
+input[type='range'] {
+  flex: 0 1 160px;
+  accent-color: var(--accent);
+}
+
 input[type='text']:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
@@ -277,6 +282,18 @@ button.primary {
 }
 
 .list .qa,
+.list .ops {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.list .ops button {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
 .list .qm,
 .list .mm {
   color: var(--muted);

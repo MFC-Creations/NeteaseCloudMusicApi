@@ -539,6 +539,97 @@ https://unpkg.com/@yxim/nim-web-sdk@9.21.21/dist/SDK/NIM_Web_Chatroom.js
 时连不上 IM**（也就收不到实时帧）；要么手动填 chatRoomId，要么用「进匹配池收候选」
 ——匹配事件的 `ready` 里带 roomId + chatRoomId。
 
+## 5.14 与旧版完整 demo 的差距（2027-01-01 对照）
+
+对照对象：旧 demo `api-enhanced/public/listen_together_multi/`（Vue3 + petite-vue，约 20 个视图 /
+14 个方法域）。**旧 demo 的交互面宽得多，但它的数据层是散的**（多接口字段直接拍进
+`this.playingInfo` / `this.roomInfo`），答不出「这个字段来自哪个接口、是否完整、有没有冲突」。
+
+### 旧 demo 有、这版还缺的（按用户价值排序）
+
+| 领域 | 缺什么 |
+|---|---|
+| 音频 | **没有 `<audio>`、没有 `/song/url/v1`**：播放/暂停、进度跟随与纠偏、音量、音质降级、歌词、Media Session、快捷键 |
+| 队列 | 顶歌/删除/切歌/加歌（**这轮已补上入口**）、已播排序与增量、队列来源标注 |
+| 选歌 | 搜索/试听/我的歌单/收藏（这版只能手填歌曲 id） |
+| 聊天 | 分页加载更早、未读数与分隔线、@ 提及、表情/贴纸面板、草稿、消息右键菜单 |
+| 成员 | 成员卡（点开看 TA 的点歌贡献）、成员名单刷新节流 |
+| 房间 | 创建房间 UI（接口已在 `api.mjs` 里但没有入口）、分享落地页、分享链接、邀请面板 |
+| 其它 | 大厅/匹配面板 UI、设置与主题、诊断面板 |
+
+### 这版有、旧 demo 没有的
+
+- **旁观模式**：只填 roomId 实时看别人的房间，全程不加入（旧 demo 没这个概念）。
+- **写操作分层**：默认只读 / 旁观禁写 / 「加入」例外。
+- **模型层**：`meta.sources`（字段来自哪个接口）、`meta.conflicts`（字段冲突）、`complete`（集合是否全量）。
+- **离线样例 + IM 帧回放**：不登录也能看完整界面。
+- **JSONL 录制导出**、**变更日志**（哪个接口改了哪些字段）、**登录态检测**、**单元测试**。
+
+### 从旧 demo 抄来的「结构」（不是 UI）
+
+- **代际令牌（epoch）**：换房/进房/退房时自增，在途请求回来发现代际变了就丢弃——
+  防「上一个房间的队列/成员/聊天写进新房间」。这版已实现（旧 demo 有 5 个独立令牌）。
+- **成员名单唯一来源**：`/room/user/list` 是唯一权威，整体替换；快照与 IM 帧里的名单只当补充。
+- **冷却以服务端秒数为准**，本地只做展示（旧 demo 的 `syncCooldownFromDuration` 同思路）。
+- **不要抄的**：全局单 `message` 字符串承载所有反馈、共享单例 `state`、手写 130 行
+  `resetLocalState`、把本地倒计时当冷却真值。
+
+### 这轮修掉的实际缺陷
+
+| 缺陷 | 影响 |
+|---|---|
+| 启动竞态 | 离线样例与「恢复已在房间」并行跑，样例会把刚恢复的真实房间覆盖掉 |
+| 默认 `mode='member'` | 没进房也显示「我的房间」 |
+| `status/get` 无快照仍设 member | 模式显示错 |
+| 点赞不带 `songBizId` | 上游按 bizId 定位歌曲，只给 songId 可能落空 |
+| 退出房间不断 IM | 聊天室随退房被服务端关掉，本地连接悬着 |
+| 定时同步只能停不能开 | 只能停 |
+| 旁观时队列过滤漏当前歌 | 只按 songBizId 比，旁观时没有 songBizId |
+| IM 文本 latin1 乱码 | 中文变乱码（旧 demo 有 `fixMojibake`） |
+| 浏览器 JSON.parse 丢大整数 | >15 位 ID（emojiId/picId）被舍入 |
+| 成员名单只增不减 | 退房成员永远留在名单里 |
+
+## 5.15 本地播放器与进度对齐（不用变速）
+
+### 播放模型
+
+- **播放列表是本地的**：进房时用服务端队列初始化，之后由本地播放器推进；
+  本地列表才是播放的依据，不是服务端快照。
+- **下一首提前猜**：猜法 = 「服务端队列里当前歌之后的第一首」（`sync.mjs` 的 `predictNext`）。
+  猜错了（服务端队列变了）**立刻**按服务端队列重建本地列表（当前这首保留在队首）。
+- **服务端换歌了** → 本地立刻切过去。
+
+### 进度对齐公式
+
+服务端返回的 `playedTime` 是在**请求往返途中**某个时刻采到的，本地拿到它时已经又过去了一点。
+采样时刻取**往返中点**：
+
+```
+采样时刻 ≈ t_send + RTT/2
+服务端此刻播到 = playedTime + (now - t_send) - RTT/2
+```
+
+（`t_send` = 请求发出的本地时刻，`t_recv` = 收到响应的本地时刻，`RTT = t_recv - t_send`。
+IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
+
+- 偏差 **≥ 2 秒** → **硬 seek**（`audio.currentTime = 目标`）；
+- 偏差小于阈值 → 不动（避免每 5 秒一跳）；
+- 采样超过 **15 秒**就作废（房间安静下来后旧数据不能用来 seek）；
+- 页面上的「强制同步」按钮随时手动 seek 一次（用同一个公式）。
+
+**明确不用变速**（`playbackRate`）：变速会改音高/语速，听感比偶尔跳一下更糟。
+这里只做「偏差太大就硬 seek」。
+
+### 相关文件
+
+| 文件 | 职责 |
+|---|---|
+| `js/sync.mjs` | 纯函数：`computeServerNow` / `deviation` / `needHardSeek` / `predictNext`（可单测） |
+| `js/player.mjs` | `<audio>` 播放器：本地列表、下一首预测与重建、硬 seek 对齐、取音频直链 |
+| `js/room-model.mjs` | 记录 `playback.sampledAt`（= t_send）与 `playback.sampledRtt`，`selectView` 用中点公式外推 |
+
+音频直链走 `/song/url/v1?id=&level=`（xeapi 通道，需要登录态；CDN 给的是 http，播放器里统一升成 https 避免混合内容）。
+
 ## 6. 目录结构与运行方式
 
 | 文件 | 职责 |
@@ -562,6 +653,99 @@ node app.js
 - **防缓存**：`api.mjs` 每次请求自动追加 `timestamp`，绕开服务端 2 分钟响应缓存。
 - 这一版是**模型调试台，不是成品界面**。正式 UI 计划：等数据形状确认后做房间页（当前播放 / 待播队列 / 成员 / 聊天 / 权限与冷却），
   每个面板都建立在「字段来源 + 完整性标记」之上，而不是直接读接口——partial 数据要用占位，不能当成全量渲染。
+
+## 7. 怎么把它接进你自己的播放器
+
+这一节是给「要用 LLM 参照这个 demo 做集成」的人写的：照着抄就能接上，不用读全部源码。
+
+### 7.1 三条复用路径
+
+**A. 只要接口**——直接调本仓库的路由（都返回标准 `{code, data}`）：
+
+```
+GET /listentogether/multi/match/status/get          # 房间快照（成员限定）
+GET /listentogether/multi/landing/info?roomId=…     # 房况预览（不需要是成员）
+GET /listentogether/multi/match/room/user/list?roomId=…
+GET /listentogether/multi/match/wait/song/list?roomId=…&page={"size":50}
+GET /listentogether/multi/match/msg/history?roomId=…&direction=0&size=50
+GET /listentogether/multi/match/played/song/list?roomId=…
+GET /listentogether/multi/chatroom/token?roomId=<chatRoomId>   # 云信 IM 凭据
+POST /listentogether/multi/match?…   /match/ack   /match/cancel   （匹配相关）
+```
+
+形状与坑见 `public/docs/home.md` 的「多人一起听相关」整章。
+
+**B. 想要数据层**——直接用房间对象模型（纯函数、无 DOM 依赖）：
+
+```js
+// 浏览器
+import { createRoom, applyStatusSnapshot, selectView } from './js/room-model.mjs'
+// Node（Node 22.12+ 支持 require(esm)）
+const model = require('./public/listen_together_multi/js/room-model.mjs')
+```
+
+**C. 想要对齐算法**——`js/sync.mjs`（纯函数）：`computeServerNow` / `needHardSeek` / `predictNext`。
+
+### 7.2 最小接入示例
+
+```js
+const room = createRoom()
+const tSend = Date.now()
+const body = await fetch('/listentogether/multi/match/status/get').then((r) => r.json())
+const tRecv = Date.now()
+
+applyStatusSnapshot(room, body, { now: tRecv, tSend, tRecv, source: 'status/get' })
+
+const view = selectView(room)
+// view.identity / view.nowPlaying / view.queue / view.members / view.chat / view.cooldown
+```
+
+**关键点：apply 时一定要带上 `tSend` / `tRecv`**（服务端进度是在往返途中采到的，
+对齐公式要用它们算中点，见 §5.15）。IM 推送帧没有往返，`applyImMessage` 用到达时刻即可。
+
+### 7.3 字段 → 你的界面怎么接
+
+| 你要显示的 | 模型字段 | 数据来源接口 | 完整吗 |
+|---|---|---|---|
+| 房间号 / 聊天室号 | `identity.roomId` / `identity.chatRoomId` | status/get（成员）或 landing/info（旁观） | ✅ |
+| 房型 | `identity.roomType` / `roomBizType` / `specialOperate` | status/get | ❌ 旁观拿不到（只有 status/get 给房型） |
+| 正在播放的歌 | `nowPlaying.title/artists/coverUrl` | snapshot 只给 id，标题要 `/song/detail` 补 | ❌ 要补 |
+| 播放进度 | `nowPlaying.playedTime` / `ratio` | 服务端采样 + 本地外推 | ✅（用 `sampledAt`/`sampledRtt`） |
+| 待播队列 | `queue.items` + `queueComplete` | `/wait/song/list` | ✅ 全量；快照的 4 首只是 `queuePreview` |
+| 成员 | `members.list` + `membersComplete` | `/room/user/list` | ✅ 全量；snapshot 只给子集 |
+| 聊天 | `chat.messages` + `chatComplete` | `/match/msg/history` | ✅ 历史；实时走 IM |
+| 加歌冷却 | `cooldown.remaining` | status/get / heartbeat | ✅ 服务端秒数（本地别自己算） |
+| 房间标签 | `tags` | snapshot / 队列响应 | ✅ |
+| 字段来源/冲突/缺失 | `describe(room)` | — | ✅ |
+
+### 7.4 进度对齐怎么接（三步）
+
+1. 每次拿服务端进度时记下 `tSend`（发请求前）和 `tRecv`（拿到响应后），一起 apply；
+2. 拿音频直链：`GET /song/url/v1?id=<songId>&level=standard`（**需要登录态**；
+   CDN 给的是 http，记得升 https，否则 https 页面会被混合内容拦掉）；
+3. 每次模型更新后调 `align(playback)`：偏差 ≥ 2s 自动硬 seek；也可以给用户一个「强制同步」按钮。
+
+### 7.5 已经替你踩掉的坑
+
+- `roomType` 区分不了房型（好友私房/公房/匹配房都是 `MULTI_MATCH_SONG`）；
+- `status/get` 是**唯一**成员限定的接口，其余读取接口旁观也能用；
+- 匿名（无 `MUSIC_U`）时**只有 `landing/info` 能用**，其余 301；
+- `inviterUid` **要填有效 uid**（填 0 会 `MULTI_ACK_MATCH_INVALID`）；
+- 匹配事件的载荷藏在 `/api/im/service/polling/msg` 的 `msgList` 里（按 `topic` 过滤）；
+- 成员名单要靠 `/room/user/list` 才全（快照与 IM 都只给子集）；
+- >15 位的 ID 会被 `JSON.parse` 舍入（模型侧已按字符串处理）；
+- IM 文本偶发 latin1 乱码（模型侧已修）；
+- 换房时在途响应会写串房间（用代际令牌挡住）。
+
+### 7.6 还没做的（按「社交强度」排序，先不做社交重的）
+
+| 功能 | 社交强度 | 备注 |
+|---|---|---|
+| 表情/贴纸面板 | 高 | 依赖 `/social/emoji/*` 系列接口，本仓库没移植 |
+| @ 提及、消息右键菜单、草稿 | 中 | 纯前端 + 聊天接口 |
+| 邀请成员面板 | 中 | `/multi/invite` + `mutual/follows` 已有接口 |
+| 分享落地页做成独立页面 | 低 | 现在是 `?invite=<roomId>&inviterUid=…` 的落地卡片 |
+| 扫码登录 | 低 | 仓库有 `/login/qr/*` |
 
 ## 7. 跑测试
 

@@ -11,6 +11,7 @@
 import { createStore } from './room-store.mjs'
 import * as api from './api.mjs'
 import { createImConnection } from './im.mjs'
+import { createPlayer } from './player.mjs'
 
 const store = createStore()
 
@@ -25,6 +26,8 @@ const state = {
   observerErrors: [],
   loginRequired: false,
   auth: { loggedIn: false, anonymous: false, uid: '' },
+  // 邀请链接：?invite=<roomId>&inviterUid=<uid>
+  invite: { roomId: '', inviterUid: '' },
   // 写操作分层：默认只读。开启后才对「自己的房间」做写操作；
   // 旁观模式一律禁止写（不该改动别人的房间）。
   writeEnabled: localStorage.getItem('lt_write') === '1',
@@ -51,6 +54,13 @@ const im = createImConnection({
 const $ = (id) => document.getElementById(id)
 const record = []
 
+// 本地播放器：本地列表播放 + 服务端进度硬 seek 对齐（算法见 sync.mjs）
+const player = createPlayer({
+  api,
+  onLog: (message, kind) => log(message, kind),
+  onState: () => renderPlayer(),
+})
+
 function log(line, kind = 'info') {
   const box = $('log')
   if (!box) return
@@ -63,6 +73,23 @@ function log(line, kind = 'info') {
 
 function capture(kind, req, resp) {
   record.push({ ts: Date.now(), kind, req: { ...req, cookie: undefined }, resp })
+}
+
+// ── 代际令牌（epoch）─────────────────────────────────────────
+// 换房 / 进房 / 退房时自增；在途请求回来后发现代际变了就丢弃结果，
+// 否则「上一个房间的队列/成员/聊天」会被写进新房间（串房）。
+let epoch = 0
+
+const bumpEpoch = () => {
+  epoch += 1
+  return epoch
+}
+
+/** 在途请求守卫：房间换了就丢弃结果。 */
+async function withEpoch(fn) {
+  const current = epoch
+  const result = await fn()
+  return current === epoch ? result : null
 }
 
 // ── 登录态 ──────────────────────────────────────────────────
@@ -104,6 +131,7 @@ async function restoreSession() {
       log('你当前不在任何房间里')
       return false
     }
+    bumpEpoch()
     state.mode = 'member'
     state.roomId = info.roomId
     state.chatRoomId = info.chatRoomId || ''
@@ -121,13 +149,21 @@ async function restoreSession() {
 // ── 数据同步 ────────────────────────────────────────────────
 
 async function syncStatus() {
-  const body = await api.statusGet()
+  const tSend = Date.now()
+  const body = await withEpoch(() => api.statusGet())
+  if (!body) return
+  const tRecv = Date.now()
   capture('status', {}, body)
   const info = body?.data?.multiLtRoomSnapshot?.multiRoomInfoDTO || {}
   if (info.chatRoomId) state.chatRoomId = String(info.chatRoomId)
   // 没有快照说明现在不在房间里，别把模式改成「我的房间」
   if (info.roomId) state.mode = 'member'
-  store.apply('status', body, { now: Date.now(), source: 'status/get' })
+  store.apply('status', body, {
+    now: tRecv,
+    tSend,
+    tRecv,
+    source: 'status/get',
+  })
   state.lastSync.status = Date.now()
 }
 
@@ -136,16 +172,25 @@ async function syncHeartbeat() {
   if (state.mode !== 'member') return
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await api.heartbeat(roomId)
+  const tSend = Date.now()
+  const body = await withEpoch(() => api.heartbeat(roomId))
+  if (!body) return
+  const tRecv = Date.now()
   capture('heartbeat', { roomId }, body)
-  store.apply('heartbeat', body, { now: Date.now(), source: 'heartbeat' })
+  store.apply('heartbeat', body, {
+    now: tRecv,
+    tSend,
+    tRecv,
+    source: 'heartbeat',
+  })
   state.lastSync.heartbeat = Date.now()
 }
 
 async function syncQueue() {
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await api.waitSongList(roomId, { size: 50 })
+  const body = await withEpoch(() => api.waitSongList(roomId, { size: 50 }))
+  if (!body) return
   capture('queue', { roomId }, body)
   store.apply('queue', body, { now: Date.now(), source: 'wait/song/list' })
   state.lastSync.queue = Date.now()
@@ -154,7 +199,8 @@ async function syncQueue() {
 async function syncMembers() {
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await api.roomUserList(roomId)
+  const body = await withEpoch(() => api.roomUserList(roomId))
+  if (!body) return
   capture('members', { roomId }, body)
   store.apply('members', body, { now: Date.now(), source: 'room/user/list' })
   state.lastSync.members = Date.now()
@@ -163,7 +209,10 @@ async function syncMembers() {
 async function syncChat() {
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await api.msgHistory(roomId, { direction: 0, size: 50 })
+  const body = await withEpoch(() =>
+    api.msgHistory(roomId, { direction: 0, size: 50 }),
+  )
+  if (!body) return
   capture('chat', { roomId }, body)
   store.apply('chat', body, { now: Date.now(), source: 'match/msg/history' })
   state.lastSync.chat = Date.now()
@@ -179,6 +228,7 @@ async function observe(roomId, chatRoomId) {
   const data = await api.observeRoom(roomId)
   state.observerErrors = []
 
+  bumpEpoch()
   store.reset()
   state.mode = 'observer'
   state.roomId = roomId
@@ -277,7 +327,8 @@ async function runMatch(seconds = 60) {
   const deadline = Date.now() + seconds * 1000
   const seen = new Set(state.candidates.map((c) => c.roomId))
   while (Date.now() < deadline) {
-    const body = await api.matchPoll({ wait: 15, ack: false })
+    const body = await withEpoch(() => api.matchPoll({ wait: 15, ack: false }))
+    if (!body) return
     capture('matchPoll', { songId }, body)
     store.apply('match', body, { now: Date.now(), source: 'match/poll' })
     for (const event of body?.data?.events || []) {
@@ -420,6 +471,11 @@ function renderRoom() {
         <span class="qt">${escapeHtml(item.title || item.songId)}</span>
         <span class="qa">${escapeHtml((item.artists || []).join(' / '))}</span>
         <span class="qm">${escapeHtml(item.nickname || '')} 顶${item.upCnt || 0} 赞${item.zanCnt || 0}</span>
+        <span class="ops">
+          <button data-op="top" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">顶歌</button>
+          <button data-op="delete" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">删除</button>
+          <button data-op="cut" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">切歌</button>
+        </span>
       </li>`,
         )
         .join('')
@@ -436,6 +492,23 @@ function renderRoom() {
   $('queue-meta').textContent = view.queue.length
     ? `${view.queue.length} 首 · 完整=${view.queueComplete ? '是' : '否'}`
     : `只有快照里的 ${(view.queuePreview || []).length} 首预览（拉 /wait/song/list 才是全量）`
+
+  // 已播列表（模型里有数据，这里补上渲染与刷新入口）
+  $('played-list').innerHTML = view.played.length
+    ? view.played
+        .map(
+          (item) => `<li>
+        ${item.coverUrl ? `<img class="cover" src="${escapeHtml(item.coverUrl)}" alt="" />` : ''}
+        <span class="qt">${escapeHtml(item.title || item.songId)}</span>
+        <span class="qa">${escapeHtml((item.artists || []).join(' / '))}</span>
+        <span class="qm">${escapeHtml(item.nickname || '')} 赞${item.zanCnt || 0}</span>
+      </li>`,
+        )
+        .join('')
+    : '<li class="empty">（还没有已播记录）</li>'
+  $('played-meta').textContent = `${view.played.length} 首 · 完整=${
+    view.playedComplete ? '是' : '否'
+  }`
 
   // 成员
   $('member-list').innerHTML = view.members.length
@@ -531,6 +604,50 @@ function renderRoom() {
   )} · 队列 ${ago('queue')} · 成员 ${ago('members')} · 聊天 ${ago('chat')}`
 }
 
+function renderInvite() {
+  const panel = $('invite-panel')
+  if (!panel) return
+  const invite = state.invite || {}
+  if (!invite.roomId) {
+    panel.hidden = true
+    return
+  }
+  panel.hidden = false
+  const view = store.view()
+  const title = view.nowPlaying.title || '（在播的歌未知）'
+  $('invite-title').textContent = title
+  $('invite-meta').textContent = [
+    `房主 ${store.room.inviterNickname || invite.inviterUid || '-'}`,
+    `在场 ${view.members.length} 人`,
+    `房间 ${invite.roomId}`,
+  ].join('  ')
+  $('invite-hint').textContent = state.writeEnabled
+    ? '勾上「允许写操作」才能加入'
+    : ''
+}
+
+function renderPlayer() {
+  const panel = $('player-panel')
+  if (!panel) return
+  const current = player.current
+  $('player-song').textContent = current
+    ? current.title || current.songId
+    : '（没有正在放的歌）'
+  $('player-meta').textContent = current
+    ? `songId=${current.songId} · 本地列表第 ${player.state.index + 1}/${player.state.playlist.length} 首${
+        player.state.playing ? ' · 播放中' : ' · 暂停'
+      }${player.state.error ? ' · ' + player.state.error : ''}`
+    : ''
+  const btn = $('play-toggle')
+  if (btn) btn.textContent = player.state.playing ? '暂停' : '播放'
+  const syncBtn = $('force-sync')
+  if (syncBtn) {
+    syncBtn.textContent = `强制同步${
+      player.state.lastSyncTarget ? '（上次对齐 ' + player.state.lastSyncTarget.toFixed(1) + 's）' : ''
+    }`
+  }
+}
+
 function renderDebug() {
   $('model').textContent = JSON.stringify(store.room, null, 2)
   $('journal').textContent = store.journal
@@ -624,6 +741,44 @@ const actions = {
     })
   },
   im: () => connectIm(),
+  inviteJoin: async () => {
+    if (!canWrite({ allowObserver: true })) return
+    const roomId = state.invite.roomId
+    if (!roomId) {
+      log('没有邀请链接里的 roomId', 'err')
+      return
+    }
+    // 邀请链接给的 inviterUid 优先；没有就用落地页房主 / 房间成员兜底
+    const candidates = [
+      state.invite.inviterUid,
+      store.room.inviterUid,
+      store.room.members.list[0]?.uid,
+      '0',
+    ].filter(Boolean)
+    let lastError = ''
+    for (const inviterUid of [...new Set(candidates)]) {
+      const body = await api.matchAck(roomId, inviterUid, true)
+      capture('matchAck', { roomId, inviterUid }, body)
+      const data = body?.data || {}
+      if (data.success !== false) {
+        bumpEpoch()
+        state.mode = 'member'
+        state.roomId = roomId
+        state.chatRoomId = data.multiLtRoomSnapshot?.multiRoomInfoDTO?.chatRoomId || ''
+        store.apply('status', body, {
+          now: Date.now(),
+          source: 'match/ack',
+        })
+        log(`已通过邀请加入房间 ${roomId}`)
+        await syncStatus().catch(() => {})
+        startTimer()
+        render()
+        return
+      }
+      lastError = data.failedMsg || data.failedType || body?.msg || '未知'
+    }
+    log(`加入失败：${lastError}`, 'err')
+  },
   observe: () => {
     const roomId = $('observe-room').value.trim()
     if (!roomId) {
@@ -635,6 +790,35 @@ const actions = {
   match: () => {
     if (!canWrite()) return
     return runMatch(Number($('match-seconds').value) || 60)
+  },
+  createRoom: async () => {
+    if (!canWrite()) return
+    const songId = $('create-song-id').value.trim()
+    const type = $('create-type').value || '1'
+    if (!songId) {
+      log('建房需要初始歌曲 id', 'err')
+      return
+    }
+    const body = await api.roomCreate({ type, songId })
+    capture('roomCreate', { type, songId }, body)
+    const info = body?.data?.multiLtRoomSnapshot?.multiRoomInfoDTO || {}
+    if (!info.roomId) {
+      log(
+        '建房失败：' +
+          (body?.data?.failedMsg || body?.msg || body?.message || '未知'),
+        'err',
+      )
+      return
+    }
+    bumpEpoch()
+    state.mode = 'member'
+    state.roomId = info.roomId
+    state.chatRoomId = info.chatRoomId || ''
+    store.apply('status', body, { now: Date.now(), source: 'room/create' })
+    log(`已创建房间 ${info.roomId}（${type === '2' ? '公房' : '私房'}）`)
+    await syncStatus().catch(() => {})
+    startTimer()
+    render()
   },
   join: async () => {
     // 加入房间是写操作，但它是「旁观 → 成员」的转换，所以允许在旁观态触发
@@ -658,6 +842,7 @@ const actions = {
       capture('matchAck', { roomId, inviterUid }, body)
       const data = body?.data || {}
       if (data.success !== false) {
+        bumpEpoch()
         state.mode = 'member'
         log(
           `已加入房间 ${roomId}（inviterUid=${inviterUid}）：心跳与队列同步已启动`,
@@ -690,6 +875,7 @@ const actions = {
       return
     }
     stopTimer()
+    bumpEpoch()
     store.reset()
     state.mode = 'none'
     state.roomId = ''
@@ -697,6 +883,71 @@ const actions = {
     log('已退出房间 ' + roomId)
     render()
   },
+  songOp: async (op) => {
+    if (!canWrite()) return
+    const roomId = store.room.roomId
+    const songId = op.songId
+    const bizId = op.bizId || 0
+    if (!roomId || !songId) {
+      log('操作需要房间和歌曲', 'err')
+      return
+    }
+    const code = { top: 2, delete: 7, cut: 4, like: 3 }[op.op]
+    if (!code) return
+    const body = await api.songOperate(roomId, code, { songId, bizId })
+    capture('songOperate', { roomId, operate: code, songId }, body)
+    const result = body?.data?.result
+    if (result === false) {
+      log('操作失败：' + (body?.data?.failedMsg || body?.msg || '未知'), 'err')
+      return
+    }
+    const label = { top: '顶歌', delete: '删除', cut: '切歌', like: '点赞' }[op.op]
+    log(`${label}成功：${songId}`)
+    await syncQueue().catch(() => {})
+    await syncPlayed().catch(() => {})
+  },
+  addSong: async () => {
+    if (!canWrite()) return
+    const roomId = store.room.roomId
+    const songId = $('add-song-id').value.trim()
+    if (!roomId || !songId) {
+      log('加歌需要房间和歌曲 id', 'err')
+      return
+    }
+    // 先查能不能被推荐（多人一起听的歌有版权限制）
+    const check = await api.songPrivilegeCheck(JSON.stringify([songId]))
+    const priv = check?.data?.songPirviledgeMap?.[songId] || {}
+    if (priv.canRcmd === false) {
+      log('这首歌不能多人一起听（canRcmd=false）', 'err')
+      return
+    }
+    const body = await api.songOperate(roomId, 1, { songId, bizId: 0 })
+    capture('songOperate', { roomId, operate: 1, songId }, body)
+    if (body?.data?.result === false) {
+      log('加歌失败：' + (body?.data?.failedMsg || body?.msg || '未知'), 'err')
+      return
+    }
+    log('已加歌：' + songId)
+    $('add-song-id').value = ''
+    await syncQueue().catch(() => {})
+  },
+  played: async () => {
+    const roomId = store.room.roomId
+    if (!roomId) return
+    const body = await withEpoch(() => api.playedSongList(roomId, { sort: 2, size: 50 }))
+    if (!body) return
+    capture('played', { roomId }, body)
+    store.apply('played', body, { now: Date.now(), source: 'played/song/list' })
+    state.lastSync.played = Date.now()
+  },
+  playToggle: () => player.toggle(),
+  forceSync: () => {
+    const result = player.align(store.room.playback, { force: true })
+    if (result.action === 'skip') {
+      log('没有可用的服务端进度（样本太旧或还没进房）', 'err')
+    }
+  },
+  volume: (value) => player.setVolume(Number(value)),
   imDisconnect: () => {
     im.dispose('手动断开')
     log('已断开 IM')
@@ -752,6 +1003,17 @@ function bind() {
   }
 
   // 候选房号里的「旁观」按钮
+  // 队列里的顶歌 / 删除 / 切歌
+  $('queue-list').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-op]')
+    if (!button) return
+    actions.songOp({
+      op: button.getAttribute('data-op'),
+      songId: button.getAttribute('data-song'),
+      bizId: button.getAttribute('data-biz'),
+    })
+  })
+
   $('candidate-list').addEventListener('click', (event) => {
     const joinButton = event.target.closest('[data-join]')
     if (joinButton) {
@@ -788,6 +1050,14 @@ function bind() {
       log(state.writeEnabled ? '已开启写操作' : '已切回只读模式')
       refreshWriteButtons()
     })
+  }
+
+  const volume = $('volume')
+  if (volume) {
+    volume.addEventListener('input', () =>
+      player.setVolume(Number(volume.value) / 100),
+    )
+    player.setVolume(Number(volume.value) / 100)
   }
 
   $('cookie').value = localStorage.getItem('lt_cookie') || ''
@@ -827,11 +1097,17 @@ function bind() {
 
 function render() {
   renderRoom()
+  renderInvite()
   renderDebug()
   refreshWriteButtons()
 }
 
-store.subscribe(() => render())
+store.subscribe(() => {
+  render()
+  // 模型变了 → 更新本地播放列表，并按服务端进度做一次对齐判断
+  player.applyModel(store.view())
+  player.align(store.room.playback)
+})
 bind()
 render()
 
@@ -857,9 +1133,22 @@ if (observeRoomId) {
   log('就绪：默认是离线样例，可切「我的房间」或「旁观」')
 }
 
+// 邀请链接：?invite=<roomId>&inviterUid=<uid>
+// 走落地页预览（房主 / 在场的人 / 在播的歌）+ 一个显眼的「加入」按钮
+const inviteRoomId = params.get('invite') || params.get('roomId') || ''
+state.invite = {
+  roomId: inviteRoomId,
+  inviterUid: params.get('inviterUid') || '',
+}
+
 // 启动顺序很重要：**先**判登录态并尝试恢复「已在房间里」的房间，
 // 确实没有房间时才加载离线样例——否则样例会把刚恢复的真实房间覆盖掉。
 detectAuth().then(async () => {
+  if (inviteRoomId) {
+    await observe(inviteRoomId, '')
+    log('这是邀请链接：确认后点「加入这个房间」')
+    return
+  }
   if (params.get('observe')) return
   if (state.auth.loggedIn) {
     const restored = await restoreSession()

@@ -12,6 +12,18 @@ export const state = {
 }
 
 /**
+ * 大整数安全的 JSON 解析。
+ *
+ * 网易云有些 ID（emojiId / picId / 各类 bizId）超过 Number.MAX_SAFE_INTEGER，
+ * 原生 JSON.parse 会把它们舍入成另一个值。这里只把 15 位以上的整数改写成
+ * 字符串，其余结构保持原样（与服务端 util/parseBigIntJson.js 同一思路）。
+ */
+const BIG_INT_RE = /([:\[,]\s*)(-?\d{15,})(?=\s*[,\]}])/g
+
+const parseJsonSafe = (text) =>
+  JSON.parse(text.replace(BIG_INT_RE, '$1"$2"'))
+
+/**
  * 上游的业务错误码要当成失败处理。
  *
  * 注意：浏览器的 `fetch` 在 HTTP 301/400 这类状态码上**不会抛异常**，
@@ -45,7 +57,7 @@ export async function get(path, params = {}) {
   const text = await response.text()
   let body
   try {
-    body = JSON.parse(text)
+    body = parseJsonSafe(text)
   } catch {
     body = { code: response.status, msg: text.slice(0, 200) }
   }
@@ -98,6 +110,15 @@ export const playedSongList = (roomId, options = {}) =>
   get('/listentogether/multi/match/played/song/list', { roomId, ...options })
 
 export const songDetail = (ids) => get('/song/detail', { ids })
+
+/**
+ * 取音频直链。
+ *
+ * @param {string|number} id 歌曲 id
+ * @param {string} [level] 音质：standard / exhigh / lossless / hires / vivid / jymaster
+ */
+export const songUrl = (id, level = 'standard') =>
+  get('/song/url/v1', { id, level })
 
 export const chatroomToken = (roomId) =>
   get('/listentogether/multi/chatroom/token', { roomId })
