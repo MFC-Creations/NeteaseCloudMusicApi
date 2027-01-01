@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <title>多人一起听 · 房间模型调试台 — NeteaseCloudMusicApi</title>
+    <link rel="stylesheet" href="./css/tokens.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="site-header">
+        <h1>多人一起听 · 房间模型调试台</h1>
+        <p class="sub">
+          把 status/get、heartbeat、队列、成员、聊天与云信 IM 消息 apply 进同一个房间对象，
+          观察字段来源与完整性。正式界面待做。
+        </p>
+      </header>
+
+      <div class="note">
+        <strong>这一版是模型调试台，不是成品界面</strong>
+        目的是先定下「多人一起听房间对象」：每个字段由哪个接口提供、是否全量、怎么合并。
+        左侧是渲染摘要，右侧是模型 JSON 与变更日志，「导出」可以把这次点过的所有响应
+        存成 JSONL，用于离线回放验证。
+      </div>
+
+      <div class="toolbar">
+        <input type="text" id="cookie" placeholder="Cookie（可留空：服务端会用 NETEASE_COOKIE 兜底）" />
+        <button id="save-cookie">保存 cookie</button>
+        <span class="sep"></span>
+        <button data-action="status">拉快照 status/get</button>
+        <button data-action="heartbeat">心跳</button>
+        <button data-action="queue">待播队列</button>
+        <button data-action="members">成员列表</button>
+        <button data-action="chat">聊天历史</button>
+        <button data-action="played">已播列表</button>
+        <button data-action="songMeta">歌曲信息</button>
+        <span class="sep"></span>
+        <button data-action="matchPoll">匹配轮询</button>
+        <button data-action="im">连接 IM</button>
+        <span class="sep"></span>
+        <button id="export">导出 JSONL</button>
+        <button id="clear">清空</button>
+      </div>
+
+      <div class="grid">
+        <section class="block">
+          <h3>房间 <span class="tag" id="im-status">IM: idle</span></h3>
+          <p class="value" id="room-id">（未进房）</p>
+          <p class="meta" id="room-meta"></p>
+          <p class="meta" id="texts"></p>
+          <p class="meta" id="cooldown"></p>
+        </section>
+
+        <section class="block">
+          <h3>正在播放</h3>
+          <p class="value" id="now-playing"></p>
+          <p class="meta" id="now-playing-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>成员 <span class="tag" id="members-tag"></span></h3>
+          <p class="value" id="members"></p>
+          <p class="meta" id="members-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>待播队列</h3>
+          <p class="value" id="queue"></p>
+          <p class="meta" id="queue-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>已播列表</h3>
+          <p class="value" id="played"></p>
+          <p class="meta" id="played-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>聊天</h3>
+          <pre class="code" id="chat">（空）</pre>
+          <p class="meta" id="chat-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>完整性</h3>
+          <p class="meta">缺失：</p>
+          <p class="meta" id="missing"></p>
+          <p class="meta">冲突：</p>
+          <p class="meta" id="conflicts"></p>
+          <p class="meta">字段来源：</p>
+          <p class="meta" id="sources"></p>
+        </section>
+
+        <section class="block">
+          <h3>房间模型</h3>
+          <pre class="code" id="model">{}</pre>
+        </section>
+
+        <section class="block">
+          <h3>日志</h3>
+          <div class="log" id="log"></div>
+        </section>
+      </div>
+
+      <footer class="site-footer">
+        <p>
+          接口说明见 <a href="/docs/home.md">接口文档</a> ·
+          房间类型判断与云信 IM 协议见 <a href="/docs/im-protocol.md">IM 协议</a>
+        </p>
+      </footer>
+    </div>
+
+    <script type="module" src="./js/app.mjs"></script>
+  </body>
+</html>

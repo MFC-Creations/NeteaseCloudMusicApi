@@ -3720,6 +3720,14 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 
 从机模式: 待整理
 
+多人一起听 demo（房间模型调试台）:
+
+代码: `public/listen_together_multi/`
+
+访问地址: http://localhost:3000/listen_together_multi/
+
+> 这版还不是成品界面，是「房间对象模型」的调试台：把快照、心跳、队列、成员、聊天和云信 IM 消息 apply 进同一个房间对象，把字段来源与完整性摊开看。设计说明见 `public/listen_together_multi/README.md`。
+
 ### 多人一起听相关
 
 > **Cookie 读取**：本组接口都需要登录态。Cookie 按「请求头 → `cookie` 参数 → 环境变量 `NETEASE_COOKIE`」的顺序取，请求头里的 Cookie 优先级最低。也就是说浏览器把整串 Cookie 放在请求头即可（HttpOnly 的 `MUSIC_U` 也能带上），命令行调用则用 `?cookie=MUSIC_U=xxx; os=android`。
