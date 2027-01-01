@@ -6,6 +6,7 @@ export interface RequestBaseConfig {
   randomCNIP?: boolean // Whether to use a random Chinese IP address filled in X-Real-IP
   anticheat?: 'none' | 'web' | 'android' | 'random' | 'fixed' // Override the endpoint's check-token source
   checkToken?: string // Fixed token; required when anticheat is 'fixed'
+  preserveBigInt?: boolean // Keep 15+ digit integers as strings in the response
 }
 
 export interface MultiPageConfig {
@@ -2402,6 +2403,365 @@ export function listentogether_sync_list_command(
 export function listentogether_sync_playlist_get(
   params: {
     roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_ask_for_vip(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_emoticon_get(
+  params: {
+    scenes?: string | string[]
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_emoticon_report(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_listening_privacy_get(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_listening_privacy_update(
+  params: {
+    privacyKey: string
+    value: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_chat_send(
+  params: {
+    chatRoomId?: string | number
+    chatroomId?: string | number
+    roomId?: string | number
+    text?: string
+    emoji?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_chatroom_addr(
+  params: {
+    roomId: string | number
+    bizTag?: string
+    appType?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_chatroom_history(
+  params: {
+    roomId: string | number
+    limit?: string | number
+    timeStamp?: string | number
+    reverse?: boolean | string
+    queryMsgTypeList?: string
+    uniqueBizId?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_chatroom_token(
+  params: {
+    roomId: string | number
+    bizName?: string
+    appType?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_invite(
+  params: {
+    roomId: string | number
+    groupIds?: string | string[] | number
+    invitedUids?: string | string[] | number
+    inviteUids?: string | string[] | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_landing_info(
+  params: {
+    roomId: string | number
+    inviterUid?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match(
+  params: {
+    songId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_ack(
+  params: {
+    roomId: string | number
+    agree?: boolean | string
+    inviterUid?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_cancel(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_chatPinnedMessage_operate(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_exit(
+  params: {
+    roomId: string | number
+    exitType?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_heartbeat(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_msg_history(
+  params: {
+    roomId: string | number
+    direction?: string | number
+    size?: string | number
+    cursor?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_played_song_list(
+  params: {
+    roomId: string | number
+    sort?: string | number
+    size?: string | number
+    cursor?: string
+    page?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_poll(
+  params: {
+    wait?: string | number
+    limit?: string | number
+    ack?: boolean | string
+    raw?: boolean | string
+    imScene?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_room_user_info(
+  params: {
+    roomId: string | number
+    userId: string | number
+    size?: string | number
+    cursor?: string
+    page?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_room_user_list(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_song_operate(
+  params: {
+    roomId: string | number
+    songId?: string | number
+    bizId?: string | number
+    operate?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_status_get(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_match_wait_song_list(
+  params: {
+    roomId: string | number
+    page?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_played_song_info(
+  params: {
+    roomId: string | number
+    songBizId?: string | number
+    bizId?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_playlist_song_rcmd(
+  params: {
+    playlistId: string | number
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_record(
+  params: {
+    roomId: string | number
+    userSubjectId?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_room_create(
+  params: {
+    type?: string | number
+    songId?: string | number
+    groupIds?: string | string[] | number
+    invitedUids?: string | string[] | number
+    inviteUids?: string | string[] | number
+    newCreate?: boolean | string
+    playedTime?: string | number
+    nextSongIds?: string | string[] | number
+    autoJoinUids?: string | string[]
+    artistId?: string | number
+    playlistIds?: string | string[] | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_room_tag(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_song_privilege_check(
+  params: {
+    ids?: string | string[]
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_special_msg_history(
+  params: {
+    roomId: string | number
+    direction?: string | number
+    size?: string | number
+    cursor?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_special_song_operate(
+  params: {
+    roomId: string | number
+    songId?: string | number
+    bizId?: string | number
+    operate?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_multi_start_msg(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_mutual_follows_get_v2(
+  params: {
+    roomId?: string | number
+    songId?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_song_listening_users(
+  params: {
+    songId: string | number
+    page?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function listentogether_virtual_characters_list(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_kick(
+  params: {
+    roomId: string | number
+    userId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_latest_info(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_pinnedMessage_get(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_rcmd_list(
+  params: {
+    roomId: string | number
+    size?: string | number
+    cursor?: string
+    sessionId?: string
+    page?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_song_zan(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_user_info(
+  params: {
+    roomId: string | number
+    userId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_room_user_top_list(
+  params: {
+    roomId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_status_get(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function follow_listen_user_rcmd_song(
+  params: {
+    roomId: string | number
+    songId?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function middle_im_chatroom_special_send(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function im_service_link_info(
+  params: {
+    imScene?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function im_service_polling_msg(
+  params: {
+    imScene?: string
+    limit?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function im_service_ack_msg(
+  params: {
+    msgIds?: string | string[]
+    ids?: string | string[]
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function im_service_offline_msg_query(
+  params: {
+    bizType?: string | string[]
+    distanceSeconds?: string | number
+    limit?: string | number
   } & RequestBaseConfig,
 ): Promise<Response>
 

@@ -37,6 +37,16 @@
 - 照抄同目录模块的写法（选对 `crypto`），用 `createOption(query)` 生成请求选项。
 - 改文件名/路由会破坏已有客户端，尽量保持旧路径兼容。
 
+## 多人一起听（listen together）
+- `module/listentogether_multi_*.js`、`module/follow_listen_room_*.js`、`module/middle_im_chatroom_special_send.js`——多人一起听 / 关注一起听的房间、匹配、聊天、成员相关接口。几乎全部走 `eapi`；写接口（match / ack / song/operate / chat/send / kick 等）默认 `createOption(query, 'eapi', 'android')`。
+- 官方拼写坑：`/api/lisetn/together/multi/song/privilege/check`（`lisetn` 少一个 e）、响应键 `songPirviledgeMap`——**照抄，不要"修正"**。
+- `module/listentogether_multi_chatroom_addr.js` / `_history.js` / `_token.js` 的 `roomId` 必须是**纯数字 chatRoomId**，不是一起听 roomId。
+- 匹配成功通知走 **HTTP 轮询**，不是长连接：`module/listentogether_multi_match_poll.js` 封装了 `POST /api/im/service/polling/msg` + `POST /api/im/service/ack/msg`；底层薄封装是 `module/im_service_*.js`。
+- `util/im-service.js`——IM 服务接口的公共配置：走 `music.163.com` 明文 HTTP + `application/json` 请求体（`request.js` 的 `options.json`），不加密、不加 checkToken，并按 cookie 里的 `os` 选一致的 UA、补齐 `deviceId`。
+- `util/im-polling.js`——IM 消息解析：`m & 1 === 0`（或缺省）需要 ack；消息 `data` 是 JSON 字符串；上游无游标，必须按 `id` 去重。
+- 房间内的播放状态 / 成员变化 / 聊天**不走**这条轮询总线，走云信 NIM 聊天室（凭据 `/listentogether/multi/chatroom/token`），协议见 `public/docs/im-protocol.md`。
+- 文档在 `public/docs/home.md` 的「多人一起听相关」章节；`/im/service/*` 与 `/listentogether/multi/match/poll` 已排除出 `server.js` 的 2 分钟响应缓存。
+
 ## 易盾 anticheat
 - 需要 checkToken 的接口用 `createOption(query, crypto, anticheat)` 的第三个参数声明默认来源；调用方可用 `?anticheat=none|web|android|random|fixed` 覆盖。
 - `fixed` 必须同时传 `?checkToken=<token>`；`none` 时 header 和 body 都不出现 checkToken。

@@ -928,11 +928,9 @@ tags: 歌单标签
 
 ### 云村热评(官方下架,暂不能用)
 
-说明 : 登录后调用此接口 , 可获取云村热评
+说明 : 登录后调用此接口 , 可获取云村热评。**官方已下架，本仓库没有对应实现**，留档参考。
 
-**接口地址 :** `/comment/hotwall/list`
-
-**调用例子 :** `/comment/hotwall/list`
+**原接口地址 :** `/comment/hotwall/list`
 
 ### 心动模式/智能播放
 
@@ -2202,8 +2200,8 @@ privilege:权限相关信息
 ### 获取歌手 mv
 
 说明 : 调用此接口 , 传入歌手 id, 可获得歌手 mv 信息 , 具体 mv 播放地址可调
-用`/mv`传入此接口获得的 mvid 来拿到 , 如 :
-`/artist/mv?id=6452`,`/mv?mvid=5461064`
+用`/mv/url`传入此接口获得的 mvid 来拿到 , 如 :
+`/artist/mv?id=6452`,`/mv/url?id=5461064`
 
 **必选参数 :** `id`: 歌手 id, 可由搜索接口获得
 
@@ -3485,7 +3483,7 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 
 `type` : daily:日榜,week:周榜,year:年榜,total:总榜
 
-**接口地址 :** `/album_songsaleboard`
+**接口地址 :** `/album/songsaleboard`
 
 **调用例子 :** `/album/songsaleboard?type=year&year=2020&albumType=0`
 
@@ -3645,9 +3643,9 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 
 `offset`: 偏移数量 , 用于分页 , 如 :( 评论页数 -1)\*10, 其中 10 为 limit 的值
 
-**接口地址 :** `/yunbei/tasks/receipt`
+**接口地址 :** `/yunbei/receipt`
 
-**调用例子 :** `/yunbei/tasks/receipt?limit=1`
+**调用例子 :** `/yunbei/receipt?limit=1`
 
 ### 云贝支出
 
@@ -3656,9 +3654,9 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 **可选参数 :** `limit`: 取出评论数量 , 默认为 10
 
 `offset`: 偏移数量 , 用于分页 , 如 :( 评论页数 -1)\*10, 其中 10 为 limit 的值
-**接口地址 :** `/yunbei/tasks/expense`
+**接口地址 :** `/yunbei/expense`
 
-**调用例子 :** `/yunbei/tasks/expense?limit=1`
+**调用例子 :** `/yunbei/expense?limit=1`
 
 ### 关注歌手新歌
 
@@ -3721,6 +3719,784 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 访问地址: http://localhost:3000/listen_together_host.html
 
 从机模式: 待整理
+
+### 多人一起听相关
+
+> **Cookie 读取**：本组接口都需要登录态。Cookie 按「请求头 → `cookie` 参数 → 环境变量 `NETEASE_COOKIE`」的顺序取，请求头里的 Cookie 优先级最低。也就是说浏览器把整串 Cookie 放在请求头即可（HttpOnly 的 `MUSIC_U` 也能带上），命令行调用则用 `?cookie=MUSIC_U=xxx; os=android`。
+
+> **⚠️ 两套接口（普通房 / 特殊房）**
+> 多人一起听接口分为**普通房**和**特殊房**两套逻辑。`/listentogether/multi/match/status/get` 响应里的 `multiRoomPermission.specialOperate` 给出当前房间属于哪一套：
+> - `specialOperate === false` → 推歌 / 操作歌曲 / 拉取聊天记录 / 拉取全量队列统一走 `/listentogether/multi/match/*` 系列接口。**公房和私房都属于这一类。**
+> - `specialOperate === true`（官方活动房 / 带特殊权限的房间）→ 上述请求需切换到 `/listentogether/multi/special/*` 系列接口。
+>
+> 两套接口的入参和返回结构完全一致，仅限流策略和路由不同。
+>
+> **注意**：`specialOperate` 是服务端下发的当前值，可能随房间状态变化，不要当成常量缓存。
+
+> **⚠️ 防缓存**
+> 本组接口全部返回动态数据。本仓库对 200 响应有 **2 分钟的服务端缓存**（按 URL 命中），所以所有请求 URL 必须追加 `?timestamp=<当前毫秒时间戳>`，否则 `status/get` 等接口会拿到旧数据，出现"接口调了但状态不刷新"的现象。浏览器侧再补一层 `Cache-Control: no-cache` 更稳。
+> 例外：`/im/service/*` 和 `/listentogether/multi/match/poll` 这类有状态的接口已经排除在缓存之外。
+> 匹配事件的轮询接口 `/listentogether/multi/match/poll` 同理，别被 2 分钟缓存卡住。
+
+> **⚠️ 桌面端 cookie 伪装**
+> 电脑端访问某些接口可能被服务端识别为非移动端而拒绝。`cookie` 参数会覆盖请求头里的同名条目，所以**只传需要覆盖的伪装字段**即可，`MUSIC_U` 留在请求头里不动：
+>
+> ```text
+> GET /listentogether/multi/match/status/get?cookie=os%3Dandroid%3B%20appver%3D9.1.65%3B%20osver%3D14%3B%20channel%3Dxiaomi
+> ```
+>
+> 这样 `MUSIC_U` 即使是 HttpOnly 也能正常使用；用 Cookie-Editor 导入时只需要把 Cookie 的 Domain 改成当前站点，不需要取消 HttpOnly 勾选。
+
+> **房间内消息另有一条通道**：匹配通知（进入匹配池 → 匹配成功）走上面的轮询接口；进房后的**播放状态、成员变化、聊天**走云信 NIM 聊天室，协议整理见 [IM 协议](im-protocol.md)，凭据用 `/listentogether/multi/chatroom/token` 拿。
+
+#### 房间类型字段（实测取值）
+
+`status/get` 响应里描述房间的字段在 `data.multiLtRoomSnapshot.multiRoomInfoDTO`，同名的 `roomBizType` 也会出现在 `roomPlaySongInfo` 里，两处一致。
+
+实测采样（`/listentogether/multi/room/create` 自建 + `/listentogether/multi/match` 匹配进来各若干次）：
+
+| 房间来源 | `roomBizType` | `roomType` | `specialOperate` |
+|---|---|---|---|
+| 自建好友**私**房（`room/create` `type=1`） | `1` | `MULTI_MATCH_SONG` | `false` |
+| 自建好友**公**房（`room/create` `type=2`） | `2` | `MULTI_MATCH_SONG` | `false` |
+| 通过匹配进入的房 | `2` 或 `3` | `MULTI_MATCH_SONG` | `false` |
+
+**结论：**
+
+- **`roomType` 区分不了「匹配房 / 好友私房 / 好友公房」**。这三者实测取值都是 `MULTI_MATCH_SONG`，「按 `roomType` 判断是不是匹配房」是错的。
+- **`roomType` 能用来认 FLT（关注一起听）房**：取值 `FOLLOW_LISTEN` 的是 FLT 房，其余是普通多人房。不过 FLT 房在客户端是随机触发的活动房（疑似由 nim mini 下发），只有部分流行艺人才有，点歌也只能由房主单独发起、成员数受限，因此本仓库暂未适配 FLT 房的完整流程。
+- **`roomBizType` 才是公私字段**：`1` = 私密（只能被邀请的人进），`2` = 公开，`3` 实测出现在匹配房。但 `roomBizType = 2` 时好友公房和匹配房**取值相同**，光看字段区分不了，得结合上下文（这个房是不是通过 `/listentogether/multi/match` 进的）。
+- **特殊房看 `data.multiRoomPermission.specialOperate`**：`true` 表示官方活动房 / 带特殊权限的房间，此时推歌、切歌、拉聊天记录要走 `/listentogether/multi/special/*`；否则走 `/listentogether/multi/match/*`。两套接口的入参与返回结构一致，只是路由不同。这个值是服务端下发的，可能随房间状态变化，不是常量。
+- 匹配房还有个旁证：`multiRoomInfoDTO.alg` 在匹配房里是一大坨匹配算法 JSON（含 `matched_rooms`、`user_id_list` 等），在好友房里是空字符串 `""`。
+
+
+#### 加歌冷却（`nextAddSongDuration`）
+
+`nextAddSongDuration` 是服务端算好的**当前剩余加歌冷却秒数**，位置在响应的 `data.nextAddSongDuration`（在 `data` 下，不在顶层，也不在 `multiLtRoomSnapshot` 下），`status/get` 和 `heartbeat` 都会带。
+
+| 值 | 含义 |
+|---|---|
+| `0` | 当前可以加歌 |
+| `> 0` | 冷却中，值是剩余秒数（如 `38`） |
+
+加歌成功后服务端会重置该值；加歌失败不会启动冷却。这个值由服务端给出，本地不必自己推算。
+
+
+#### 1. 多人一起听 - 创建房间
+
+说明 : 登录后调用此接口，可以创建一个多人一起听房间。
+
+**必选参数 :**
+`type` : 房间类型
+  - `1` : 私房（好友房，只能通过邀请加入，不进入匹配池）→ `roomBizType = 1`
+  - `2` : 公房（允许陌生人加入）→ `roomBizType = 2`
+`songId` : 初始歌曲 id
+
+**接口地址 :** `/listentogether/multi/room/create`
+
+**成功返回关键字段 :**
+
+```
+data.multiLtRoomSnapshot.multiRoomInfoDTO: {
+  roomId, creatorId, chatRoomId, firstUserId,
+  roomType,     // MULTI_MATCH_SONG / FOLLOW_LISTEN / 好友房类型
+  roomBizType   // 1=私密，2=公开（不能单独区分好友房/匹配房）
+}
+data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
+```
+
+拿到 `roomId` / `chatRoomId` / `roomBizType` 后即可进入房间。房间类型字段的实测取值见「房间类型字段」一节。
+
+> **当前账号已在房间时**，接口仍返回 `code: 200`，但 `data.success = false`、`data.failedType = "MULTI_ACK_ALREADY_IN_ROOM"`，并带 `data.existRoomId`、`data.existRoomType`、`data.multiRoomBizType`；此时 `multiLtRoomSnapshot` 为 `null`——这不是「缺少房间快照」，而是旧房间还开着（`existRoomId` 指向它）。
+
+#### 2. 多人一起听 - 进入匹配池（公房）
+
+说明 : 登录后调用此接口，进入公房匹配池。**只调用本接口无法完成匹配**：匹配成功的通知走 IM 通道，**必须同时轮询** `/listentogether/multi/match/poll`（见 2.1），拿到 `roomId` 后立即调用 `/listentogether/multi/match/ack`。匹配通知不确认的话，会话约 30 秒后过期（`/listentogether/multi/match/status/get` 会转空）。
+
+**必选参数 :** `songId` : 初始歌曲 id
+
+**接口地址 :** `/listentogether/multi/match`
+
+**说明 :** 通过 `match` 匹配进入的房间 `roomType = "MULTI_MATCH_SONG"`；它的 `roomBizType` 仍可能是 `2`，所以匹配房要用 `roomType` 判断。
+
+#### 2.1 多人一起听 - 匹配事件（HTTP 轮询，必须）
+
+说明 : 进入匹配池后，官方客户端靠一条 mini NIM 长连接收 `STRANGER_MULTI_MATCH_WAIT_ACK` 通知。那条连接需要裸 TCP + 加密握手，浏览器和服务端都很难复现；同一套消息也能走 HTTP 轮询通道拿到，本仓库把它封成了下面这个接口。
+
+**接口地址 :** `GET /listentogether/multi/match/poll`
+
+**可选参数 :**
+
+- `wait` : 服务端继续轮询的秒数（最大 60，默认 `0` = 只拉一次）
+- `limit` : 单次拉取的消息条数（默认 100）
+- `ack` : 是否自动确认消息（默认 `true`）
+- `raw` : 是否在 `data.list` 里附带原始消息（默认 `false`）
+- `imScene` : 场景，JSON 数组字符串，默认 `["listen_together"]`
+
+**成功返回 :**
+
+```json
+{
+  "code": 200,
+  "data": {
+    "events": [
+      {
+        "type": "ready",
+        "roomId": "15ebd6952c07e00121305146aa070e6d_1798721972638",
+        "chatRoomId": "17131525366",
+        "creatorId": 1340594025,
+        "firstUserId": 1340594025,
+        "roomType": "MULTI_MATCH_SONG",
+        "matchedReason": null,
+        "subType": "STRANGER_MULTI_MATCH_WAIT_ACK",
+        "id": "3f2c9a7e5b1d4c8e9a0b7c6d5e4f3a2b",
+        "ts": 1798733522692
+      }
+    ],
+    "messages": 1,
+    "acked": ["3f2c9a7e5b1d4c8e9a0b7c6d5e4f3a2b"],
+    "rounds": 1,
+    "closePolling": false,
+    "pollingIntervalSeconds": 10
+  }
+}
+```
+
+**事件类型 :**
+
+| `type` | 含义 | 后续动作 |
+| --- | --- | --- |
+| `ready` | 匹配成功，等你确认 | 调 `/listentogether/multi/match/ack`（`roomId` + `inviterUid = creatorId`）加入房间 |
+| `failed` | 匹配失败 | 提示用户，`failedType` 是失败原因 |
+
+**处理 :**
+
+1. 调 `/listentogether/multi/match?songId=<id>` 进入匹配池；
+2. 轮询 `/listentogether/multi/match/poll`（或用 `wait=<秒>` 让服务端代等一轮）；
+3. 拿到 `ready` 事件后立即调 `/listentogether/multi/match/ack`，参数 `roomId`、`inviterUid=<creatorId>`、`agree=true`；
+4. 30 秒内没匹配上就调 `/listentogether/multi/match/cancel` 退出匹配池。
+
+> 匹配通知不确认的话，约 30 秒后会话自动过期（`status/get` 转空）。
+
+#### 2.1.1 轮询通道（IM 服务原始接口）
+
+上面那个接口是封装版，底下是网易云小程序的 IM 服务接口，需要自己处理消息时可以直接用：
+
+| 接口 | 请求体 | 说明 |
+| --- | --- | --- |
+| `POST /im/service/link/info` | `{"imScene":"[\"listen_together\"]"}` | 取长连接地址与轮询参数：`pollingIntervalSeconds`（实测 10s）、`pollingMsgSize`、`openPolling` |
+| `POST /im/service/polling/msg` | `{"imScene":"[\"listen_together\"]","limit":100}` | 取消息，响应 `data.msgList[]` |
+| `POST /im/service/ack/msg` | `{"msgIds":"[\"id1\"]"}` | 确认消息 |
+| `POST /im/service/offline/msg/query` | `{"bizType":[...],"distanceSeconds":3600,"limit":100}` | 离线消息（按 bizType + 时间窗查，不是 imScene） |
+
+**几个必须注意的点 :**
+
+- `imScene` 和 `msgIds` 都是 **JSON 数组字符串**，不是数组；
+- 消息的 `data` 字段是 **JSON 字符串**，要再 `JSON.parse` 一次才是 `serverExt`；
+- `m` 是位掩码，`m & 1 === 0`（或 `m` 缺省）表示**这条消息需要确认**；
+- 上游没有游标，没确认的消息会重复投递，**必须按 `id` 去重**；
+- `closePolling: true` 表示当前没有活跃场景，可以停轮询；
+- 这批接口走 `music.163.com` 明文 HTTP + `application/json` 请求体，不在易盾反作弊清单里，不要加 `checkToken`；
+- 匹配通知只在这条总线上，**房间内的播放状态、成员变化、聊天不走这里**（那些在 NIM 聊天室，凭据用 `/listentogether/multi/chatroom/token` 拿）。
+
+**错误码 :**
+
+| code | 含义 |
+| --- | --- |
+| `301` | 系统错误，通常是 `MUSIC_U` 与设备 cookie / UA 指纹不匹配 |
+| `493` | 该歌曲无法多人一起听，换歌重试 |
+| `488` | 一起听已失效（心跳 / 状态接口） |
+
+#### 3. 多人一起听 - 取消匹配
+
+说明 : 退出匹配池。**仅取消"等待匹配"状态**，不会退出已加入的房间（已在房间需走 `/listentogether/multi/match/exit`）。
+
+**接口地址 :** `/listentogether/multi/match/cancel`
+
+#### 4. 多人一起听 - 匹配确认（加入房间）
+
+说明 : 登录后调用此接口，可以接受或拒绝邀请，加入多人一起听房间。
+
+- 受邀加入：直接用邀请方提供的 `roomId` + `inviterUid` 调用。
+- 匹配成功：从轮询接口 `/listentogether/multi/match/poll` 的 `ready` 事件取 `roomId`，`inviterUid` 传事件里的 `creatorId`（官方客户端传 0）。
+
+**接口地址 :** `/listentogether/multi/match/ack`
+
+**成功返回 :** 与 `status/get` 结构相同。房型从 `data.multiLtRoomSnapshot.multiRoomInfoDTO.roomType` 判断（`MULTI_MATCH_SONG` = 匹配房），公/私密看 `roomBizType`；`data.nextAddSongDuration` 是当前剩余冷却。
+
+#### 5. 多人一起听 - 获取匹配 / 房间状态
+
+说明 : 调用此接口，可以获取当前多人一起听的匹配或房间状态。是整个流程中**最重要**的兜底接口。
+
+**接口地址 :** `/listentogether/multi/match/status/get`
+
+**响应结构（关键字段）：**
+
+```js
+{
+  code: 200,
+  data: {
+    multiLtRoomSnapshot: {
+      multiRoomInfoDTO: {
+        roomId, chatRoomId, creatorId, firstUserId,
+        roomType: "MULTI_MATCH_SONG",  // ★ 匹配房判断字段
+        roomBizType: 2,               // 1=私密，2=公开（匹配房也可能为 2）
+        roomClosed: false
+      },
+      roomTagList: ['标签1', '标签2'],
+      multiLtRoomUserAgg: {
+        onlineNums, onlineUserInfos: [{ uid, nickname, avatar }],
+        text, nextText, nextSongRcmd
+      },
+      roomPlaySongInfo: {
+        version,                       // 状态版本号，单调递增
+        playingSongZanCnt,             // 当前歌曲累计赞数
+        playedTime,                    // 已播放毫秒
+        songDuration,                  // 当前歌曲总时长毫秒
+        playSong: { songId, songBizId, songRcmdUid },
+        nextSongs: [{ songId, songBizId, songRcmdUid }], // 仅前 4 首预览
+        roomBizType                    // 与 multiRoomInfoDTO.roomBizType 一致
+      }
+    },
+    nextAddSongDuration: 0,            // ★ 单位秒；服务端算好的剩余冷却，0=可加歌
+    multiRoomPermission: { addSong, switchSong, topSong, specialOperate }
+  }
+}
+```
+
+**字段语义（易踩坑）：**
+
+| 字段 | 语义与用法 |
+|---|---|
+| `data.multiLtRoomSnapshot.multiRoomInfoDTO.roomType` | 实测好友私房 / 好友公房 / 匹配房**都是** `MULTI_MATCH_SONG`，**不能**用它区分房间类型。 |
+| `data.multiLtRoomSnapshot.multiRoomInfoDTO.roomBizType` | **公/私密字段**：`1` = 私密，`2` = 公开，`3` 实测出现在匹配房。`2` 时好友公房与匹配房取值相同，需靠上下文区分。 |
+| `data.nextAddSongDuration` | 服务端算好的剩余加歌冷却秒数，`0` = 可加歌。 |
+| `multiRoomPermission.specialOperate` | 是否为特殊房；`true` 时改走 `/multi/special/*` 系列。 |
+| `roomPlaySongInfo.version` | 房间状态版本号，单调递增，房间发生变动（切歌 / 加歌 / 顶歌）时变化，可用来判断房间是否有更新。 |
+| `playingSongZanCnt` | 当前歌曲累计赞数，由服务端维护。 |
+| `playSong.songBizId` | 数字类型；转发给 `song/operate` 时保持数字，本地比对时转成 String 可避免精度问题。 |
+
+#### 6. 多人一起听 - 心跳
+
+说明 : 调用此接口，保持房间活跃状态。响应里同时带播放信息与加歌冷却，不需要为了进度再拉 `status/get`。
+
+**接口地址 :** `/listentogether/multi/match/heartbeat`
+
+**响应：**
+- `data.nextAddSongDuration`（秒）：服务端算好的剩余冷却。
+- `data.roomPlaySongInfo`：结构同 `status/get`。
+- `data.roomInfoDTO`：含 `roomClosed` 字段，为 `true` 表示房间已关闭。
+- `data.heartbeatRequestSentAt` / `data.heartbeatResponseReceivedAt`：本次心跳由 API 服务端发出上游请求、收到上游响应的毫秒时间戳，可用来估算 `playedTime` 的采样时刻。
+
+
+#### 7. 多人一起听 - 退出房间
+
+**接口地址 :** `/listentogether/multi/match/exit`
+
+**说明 :** 只退出已加入的房间，不影响匹配池状态（匹配池用 `/listentogether/multi/match/cancel`）。
+
+#### 8. 多人一起听 - 操作歌曲（添加 / 顶歌 / 点赞 / 切歌 / 红心 / 删除）
+
+**接口地址 :**
+- 普通房（公房 + 私房，`specialOperate === false`）：`/listentogether/multi/match/song/operate`
+- 特殊房（`specialOperate === true`）：`/listentogether/multi/special/song/operate`
+
+**必选参数 :**
+`operate` : 操作类型
+  - `1` : 添加
+  - `2` : 顶歌（移到队列最前）
+  - `3` : 点赞当前播放歌曲
+  - `4` : 切歌
+  - `5` : 红心（只发 IM 广播，不加入个人收藏！）
+  - `7` : 删除（只能删自己点的歌）
+
+**关于「添加」（`operate=1`）的冷却：**
+
+1. `nextAddSongDuration` 为 `0` 表示当前可以加歌，`> 0` 表示还在冷却。
+2. 加歌成功：服务端重置 `nextAddSongDuration`（例如公房从 `0` 变成 `60`）。
+3. 加歌失败（`result: false` / 接口异常）：服务端不启动冷却，`nextAddSongDuration` 保持 `0`。
+4. 冷却期间每次心跳 / status 拿到的剩余秒数会递减（如 60 → 55 → 50 → …），归零后可以再加。
+
+**关于「红心」（喜欢）的双重语义：**
+- `operate=5`：仅向房间发送 `interactType=5` 的 IM 广播（通知大家你红心了）。
+- **真正加入个人喜欢歌单**：单独调用 `/song/like?id=<songId>&like=true`（上游 `/api/song/like`）。
+  旧的 `/like/v1` 已经移除；仓库里保留的 `/like` 走的是 `/api/radio/like`，不是歌曲红心，别用混了。
+- **查询已喜欢列表**：调用 `/likelist?uid=<uid>`（上游 `/api/song/like/get`）。
+- **查询是否已喜欢**：调用 `/song/like/check?ids=<songId>`。
+
+**响应附带数据**：`song/operate` 成功后，响应体内通常会附带最新的 `roomSongInfo`（含新播放的歌曲和最新 `version`）。
+
+#### 9. 多人一起听 - 获取聊天历史
+
+**接口地址 :**
+- 普通房（公房 + 私房，`specialOperate === false`）：`/listentogether/multi/match/msg/history`
+- 特殊房（`specialOperate === true`）：`/listentogether/multi/special/msg/history`
+
+**关键字段：** `records[].onlyCanSeeUserIds` 非空表示该消息只对列表内的 uid 可见；`interactType=2` 代表顶歌，`interactType=5` 代表红心。
+
+> 渲染正文优先使用 `imChatRoomMsgBody.text`。`mainStateText` 在部分系统/互动消息里会用占位符替换歌名或用户名（例如把歌名显示成用户名），不能作为首选；`emoji` 消息再单独用 `clientExt.emoji` / `emoji` 展示图片。
+
+#### 10. 多人一起听 - 发送聊天消息
+
+**接口地址 :** `/listentogether/multi/chat/send`
+
+> 聊天消息是异步落库的：发送接口返回成功后立刻拉历史，该消息可能还没到，需要重试拉取。
+
+**请求字段 :**
+
+- `roomId` / `chatRoomId` : 房间 id / 聊天室 id
+- `text` : 文本内容；表情消息可传 `[表情名]` 作为兜底文本
+- `emoji` : 仅表情消息需要，结构为 `{ emojiId, emojiGroupId, emojiName, emojiImgUrl, width, height, format }`
+
+> 表情消息最终写入 `clientExt.emoji`；`emojiImgUrl` 建议转 HTTPS，避免 HTTPS 页面混合内容。
+
+#### 11. 多人一起听 - 获取全量待播队列
+
+说明 : `heartbeat` / `status/get` 返回的 `nextSongs` 只是前 4 首预览。如果需要展示完整的待播列表，必须调用此接口。
+
+**接口地址 :**
+`/listentogether/multi/match/wait/song/list`
+
+**请求参数 :**
+- `roomId` : 房间 id
+- `page` : JSON 字符串格式的分页参数。例如 `{"size": 100}`。翻页时传入 `cursor`，如 `{"size": 100, "cursor": "20"}`。
+
+**返回结构（关键部分）：**
+
+```json
+{
+  "code": 200,
+  "data": {
+    "songLists": [
+      {
+        "songInfo": {
+          "resourceId": 3458284119, // 歌曲 id
+          "bizId": 1335789985,      // 队列中该歌曲的唯一标识
+          "title": "the bird",
+          "artistName": ["irukanotane"],
+          "coverUrl": "http://...",
+          "upCnt": 0,               // 顶歌数
+          "uped": false
+        },
+        "rcmdUid": 1340594025,      // 点歌人 uid (0 为系统)
+        "nickname": "Rayxv-V",      // 点歌人昵称
+        "liked": false,             // 当前用户是否红心过
+        "playing": null
+      }
+    ],
+    "page": { "more": false, "cursor": "20" }
+  }
+}
+```
+
+> 返回的 `songLists` 里**包含当前正在播放的歌曲**，要得到纯待播列表需自行过滤掉 `bizId` 等于 `playSong.songBizId` 的项。
+
+#### 12. 多人一起听 - 获取聊天室 IM 凭据
+
+说明 : 普通 IM 模式进聊天室时，官方客户端用这组账号/token 登录网易云信。返回的 `accId`、`token` 可直接用于 NIM Chatroom SDK。
+
+**接口地址 :** `/listentogether/multi/chatroom/token`
+
+**必选参数 :** `roomId` : **chatRoomId**，即 `multiRoomInfoDTO.chatRoomId`，纯数字；不是一起听房间 ID（带下划线的那个）。
+
+**可选参数 :** `bizName` : 默认 `music_listenTogether`；`appType` : 默认 `6`。
+
+**返回 :** `data.accId`、`data.token`、`data.addr`（主 NIM link 地址，通常不是聊天室 WebSocket 地址）。
+
+> IM 消息外壳、30000/30005/30008 字段、聊天/互动消息和关注一起听类型的完整解析，见 [一起听 IM 协议](im-protocol.md?id=listen-together)。
+
+> **⚠️ 凭据安全**：`token` 是账号级 IM 凭据，只应交给可信客户端，不要写入公开日志或返回给第三方。
+
+> **⚠️ 出口 IP**：该接口会校验来源 IP。API 服务若在 Docker/内网或部分代理后，可能返回 `yunxinCode: 414, clientip invalid`；请让 api-enhanced 使用公网出口，或在本机直连环境调用。
+
+进聊天室后，`LTMultiUserChangeMsg` 会出现在 `serverExt.type = 30005`：
+
+```json
+{
+  "serverExt": {
+    "type": 30005,
+    "bizType": 3,
+    "content": {
+      "onlineNums": 4,
+      "onlineUserInfos": [{ "uid": 12625392267, "nickname": "...", "avatar": "..." }],
+      "version": 164,
+      "serverSeq": 1795099211984,
+      "currentSongBizId": 1346657213,
+      "nextSongBizId": 1346817735
+    }
+  }
+}
+```
+
+该消息约每 30 秒周期性推送一次，成员进出时也会额外触发。
+
+#### 12.1 多人一起听 - 房间成员推荐详情
+
+说明 : 读取某个成员在房间里的推荐统计和歌曲列表。官方 `rn-tt-user` 页面就是调用这个接口渲染「共推荐了 N 首歌 · 已获得 N 个赞 / 已播歌曲 / 待播歌曲」。
+
+**接口地址 :** `/listentogether/multi/match/room/user/info`
+
+**请求方式 :** `GET`
+
+**必选参数 :**
+- `roomId` : 一起听房间 ID
+- `userId` : 要查看的成员 uid
+
+**可选参数 :**
+- `page` : JSON 字符串，例如 `{"size":30,"cursor":""}`；也可以直接传 `size`、`cursor`
+- 不传时默认 `{"size":30,"cursor":""}`
+
+> **分页大小实测**：`size` 可以明显放大，不需要按官方默认的 30 一页一页拿。
+>
+> | `size` | 结果 |
+> | --- | --- |
+> | 30 | 一页 30 条，7859 条要 262 页 |
+> | 1000 | 一页 1000 条，7859 条共 8 页，脚本校验无重复 `bizId` |
+> | 2000 / 5000 | 同样可用，响应更大、首屏更慢 |
+> | 7937 / 7999 | 一次请求直接返回 7859 条，`more=false` |
+> | 8000 | 返回空 `songLists`，不要用 |
+>
+> 实测成员 `rcmdSongCount=7937`，实际可返回 7859 条（78 条差异来自服务端过滤/删除等）。`size` 可以明显放大，`size=1000` 就够用；要一次拿全可用 `size=7937` 或 `7999`，但要接受约 3.5 MB 响应。
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    multiLtRoomUserDTO: {
+      userId: 12625392267,
+      nickname: '...',
+      avatarUrl: '...',
+      rcmdSongCount: 2,   // 共推荐了多少首
+      likeCount: 5,       // 已获得多少个赞
+      follow: false,
+      leave: false
+    },
+    songInfoVo: {
+      songLists: [{
+        status: 2,        // 0=待播，1/2=已播
+        playing: false,
+        songInfo: {
+          resourceId, bizId, title, artistName, coverUrl,
+          upCnt, zanCnt, uped
+        }
+      }],
+      page: { size: 30, cursor: '30', more: false }
+    }
+  }
+}
+```
+
+> `rcmdSongCount` / `likeCount` 是服务端统计好的值。
+
+#### 12.2 多人一起听 - 房间成员列表
+
+说明 : 成员推荐页的成员目录。返回房间内每个成员的推荐统计、关注状态和是否离开。
+
+**接口地址 :** `/listentogether/multi/match/room/user/list`
+
+**必选参数 :** `roomId` : 一起听房间 ID
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    totalUserNum: 7,
+    multiLtRoomUserDTOList: [{
+      userId, nickname, avatarUrl,
+      rcmdSongCount, likeCount,
+      follow, leave
+    }]
+  }
+}
+```
+
+#### 12.3 多人一起听 - 选歌面板推荐歌曲
+
+说明 : 官方选歌面板会把服务端推荐的歌曲标记并置顶。推荐算法在服务端，接口直接下发推荐结果。
+
+**接口地址 :** `/listentogether/multi/playlist/song/rcmd`
+
+**请求方式 :** `GET`
+
+**必选参数 :**
+- `playlistId` : 选歌面板当前歌单 ID
+- `roomId` : 一起听房间 ID
+
+**返回 :** `data` 为数组；每项至少包含：
+
+```js
+{
+  songData: {
+    id, name, ar, al, alia, ...
+  },
+  rcmdTag: '推荐标签'
+}
+```
+
+> `isRecommend` / `rcmdTag` 都由服务端下发。官方 RN 是按歌曲 ID 建索引、把推荐数组拼到普通歌单前面，所以推荐项显示在顶部。
+>
+> 没有活动房间或当前没有推荐结果时，`data` 可能是空数组；需要用活动房间的 `playlistId` + `roomId` 测试。
+
+#### 12.4 多人一起听 - 房间辅助接口
+
+以下接口均来自官方 `rn-lt-chat-list` / `rn-colisteners` / `rn-ai-listen-together-user` / `rn-tt-search`，用于聊天表情、隐私、房间标签、正在听用户和 AI 角色。
+
+| 接口 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `/listentogether/emoticon/get` | `scenes`：JSON 数组字符串 | 获取一起听聊天表情；返回 `data.result` |
+| `/listentogether/emoticon/report` | 表情/举报相关字段 | 举报表情 |
+| `/listentogether/listening/privacy/get` | 无 | 获取一起听隐私开关；实测返回 `visibleStatus`、`inviteEnabled`、`entranceStatus`、`streakSwitch` |
+| `/listentogether/listening/privacy/update` | `privacyKey`、`value` | 更新隐私开关 |
+| `/listentogether/multi/match/chatPinnedMessage/operate` | 置顶消息操作字段 | 房间置顶消息 |
+| `/listentogether/multi/room/tag` | 房间标签字段 | 房间标签 |
+| `/listentogether/song/listening/users` | `songId`，可选翻页 | 正在听这首歌的用户；返回 `users`、`nextPage`、`hasMore` 等 |
+| `/listentogether/virtual/characters/list` | 无 | AI 一起听虚拟角色列表 |
+| `/listentogether/ask/for/vip` | 房间/用户相关字段 | 请求 VIP 表情/权益 |
+| `/listentogether/multi/song/privilege/check` | `ids`：JSON 数组字符串 | 检查歌曲能否被推荐；内部请求路径是官方拼写 `/api/lisetn/together/...` |
+
+调用例子：
+
+```text
+/listentogether/emoticon/get?scenes=%5B%22chat%22%5D
+/listentogether/listening/privacy/get
+/listentogether/song/listening/users?songId=1901371647
+/listentogether/multi/song/privilege/check?ids=%5B%221901371647%22%5D
+```
+
+#### 12.5 关注一起听 - 房间与成员
+
+这些接口属于「关注一起听」，不是多人匹配房，但官方同一套 RN 组件会调用。
+
+| 接口 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `/follow/listen/status/get` | 无 | 关注一起听状态、房间信息、置顶用户等 |
+| `/follow/listen/room/latest/info` | `roomId` | 房间最新信息 |
+| `/follow/listen/room/user/top/list` | `roomId` | 成员/贡献榜 |
+| `/follow/listen/room/user/info` | `roomId`、`userId` | 成员详情 |
+| `/follow/listen/room/kick` | `roomId`、`userId` | 移出成员 |
+| `/follow/listen/room/pinnedMessage/get` | `roomId` | 置顶消息 |
+| `/follow/listen/room/song/zan` | 房间/歌曲字段 | 点赞房间歌曲 |
+| `/follow/listen/room/rcmd/list` | `page`、`playingSongId`、`songSource`、`sessionId` | 房间推荐流；`page` 是 JSON 字符串 |
+
+调用例子：
+
+```text
+/follow/listen/status/get
+/follow/listen/room/latest/info?roomId=<roomId>
+/follow/listen/room/user/info?roomId=<roomId>&userId=<uid>
+```
+
+#### 12.6 特殊房 IM 发送
+
+| 接口 | 主要参数 | 说明 |
+| --- | --- | --- |
+| `/middle/im/chatroom/special/send` | 与 `middle/im/chatroom/send` 相同 | 特殊房/活动房发送聊天消息 |
+
+```text
+/middle/im/chatroom/special/send
+```
+
+#### 13. 多人一起听 - 获取聊天室地址
+
+说明 : 独立/匿名聊天室模式使用；普通 IM 模式优先用上面的 `chatroom/token`。
+
+**接口地址 :** `/listentogether/multi/chatroom/addr`
+
+**必选参数 :** `roomId` : chatRoomId
+
+**可选参数 :** `bizTag` : 默认 `music_listenTogether`；`appType` : 默认 `6`。
+
+#### 14. 多人一起听 - 查询聊天室原始消息
+
+说明 : 直接查询云信聊天室消息，和 `/listentogether/multi/match/msg/history` 的文本业务历史不同。
+
+**接口地址 :** `/listentogether/multi/chatroom/history`
+
+**必选参数 :** `roomId` : chatRoomId
+
+**可选参数 :**
+- `timeStamp` : 毫秒时间戳，默认当前时间
+- `limit` : 1~100，默认 30
+- `reverse` : `false` 时正序，默认倒序
+- `queryMsgTypeList` : JSON 数组字符串，默认 `["text"]`
+- `uniqueBizId` : 一起听房间 ID，可留空
+
+
+#### 15. 多人一起听 - 分享落地页 / 邀请预览
+
+说明 : 打开多人一起听分享链接时，先取房间状态、邀请人、其他成员和当前歌曲，用于"是否加入"预览页。
+
+**接口地址 :** `/listentogether/multi/landing/info`
+
+**必选参数 :** `roomId` : 一起听房间 ID
+
+**可选参数 :** `inviterUid` : 分享链接里的邀请人 uid
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    roomStatus: "AVAILABLE", // 房间是否还能加入
+    inviter: { uid, nickname, avatar },
+    others: [{ uid, nickname, avatar }], // 房间里已有的人
+    artistRoomInfo: null,
+    songData: { id, name, artists, album, duration }, // 当前歌曲
+    expire: 255982 // 秒
+  }
+}
+```
+
+#### 16. 多人一起听 - 已播放歌曲列表
+
+说明 : 获取房间已经播放过的歌曲历史，和 `wait/song/list`（待播队列）不同。
+
+**接口地址 :** `/listentogether/multi/match/played/song/list`
+
+**必选参数 :** `roomId` : 一起听房间 ID
+
+**可选参数 :**
+- `sort` : `1` = 按赞数降序（默认），`2` = 按 `playEnd` 时间倒序（实测可用）
+- `size` : 默认 `20`
+- `cursor` : 上一页返回的 `page.cursor`
+- 也可以直接传 `page` : JSON 字符串，如 `{"size":20,"cursor":"0_1795145783000"}`
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    roomTagList: ['电子', '流行'],
+    songLists: [{
+      songInfo: { resourceId, bizId, title, artistName, coverUrl, upCnt, zanCnt, uped },
+      rcmdUid, userSubjectId, nickname, rcmdType,
+      status, uped, liked, playing, playEnd, addTime, selfRcmd
+    }],
+    version: 367,
+    page: { size: 20, cursor: '0_1795145783000', more: false }
+  }
+}
+```
+
+#### 16.1 已播列表的排序
+
+该接口 `sort=1`（默认）按 `zanCnt` 排序，`sort=2` 按 `playEnd` 时间倒序。按时间顺序看最近唱过的歌用 `sort=2`；翻页用返回的 `page.cursor`，`page.more` 为 `true` 时还有下一页。
+
+
+#### 17. 多人一起听 - 已播放歌曲详情
+
+说明 : 用 `songBizId` 查单首歌在房间里的播放状态、点赞/顶歌状态和推荐人。
+
+**接口地址 :** `/listentogether/multi/played/song/info`
+
+**必选参数 :** `roomId`、`songBizId`
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    songInfo: { resourceId, bizId, title, artistName, coverUrl, upCnt, zanCnt, uped },
+    rcmdUid, userSubjectId, nickname, rcmdType,
+    status, uped, liked, playing, playEnd, addTime, selfRcmd
+  }
+}
+```
+
+#### 18. 多人一起听 - 邀请面板（互关 / 推荐 / 群聊）
+
+说明 : **不是歌曲推荐**，而是"邀请谁一起听"的候选列表。返回互关/推荐用户、群聊、AI 机器人、直播间推荐等，带 `inRoom` / `online` 等状态标记。
+
+**接口地址 :** `/listentogether/mutual/follows/get/v2`
+
+**必选参数 :** `roomId` : 一起听房间 ID
+
+**可选参数 :** `songId` : 当前歌曲 id，部分推荐会参考它
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    mutualFollowLists: [{
+      userInfo: { userId, nickname, avatarUrl, ... },
+      relationType, snsType, snsNickname, // 互关/社交关系
+      online, inRoom, listenStatus, lastListen, lastTime,
+      recommendReasons: ['...'], description, tags,
+      customNickname, type, name, orpheus, // AI 机器人字段
+      streak: { currentDays, historyMaxDays, status }
+    }], // 实测约 50 个候选
+    multiGroupLists: [{
+      groupId, groupMemberNum,
+      groupMembers: [{ uid, nickname, avatar }],
+      artistRoomInfo: null
+    }],
+    aiRobots: [],
+    liveRoomRcmdLists: null,
+    followListenDTO: null,      // 关注一起听入口
+    fansListenEntryVo: null,    // 粉丝一起听入口
+    incentiveInfo: null,        // 邀请奖励
+    displayABGroups: { ... },
+    cancelLockIdentity: false,
+    matchButtonText: '隐身开始'
+  }
+}
+```
+
+> `inRoom=true` 的用户已经在房间里，邀请前应排除。`relationType`/`snsType` 可用于显示"互关/微信/QQ"等关系标签。
+
+#### 19. 多人一起听 - 邀请 / 开始消息
+
+**邀请 :** `/listentogether/multi/invite`
+
+参数 : `roomId`、`groupIds`（数组或 JSON 字符串）、`inviteUids`（数组或 JSON 字符串）。
+
+返回 : `data.result` 为布尔值，失败时看 `failedMessage`。
+
+**开始消息 :** `/listentogether/multi/start/msg`
+
+参数 : `roomId`。返回 `data` 为布尔值，表示是否成功发出"开始一起听"消息。
+
+#### 20. 多人一起听 - 房间听歌记录（分享页 / 年度报告）
+
+说明 : 读取一个多人一起听房间的听歌报告，包括房间总人数、总听歌时长、热门推荐歌曲和一起听过的人。官方分享页 `mp.music.163.com/.../result.html?roomId=...&userSubjectId=...`(heartbeat响应里面找) 就是调用这个接口渲染报告。
+
+**接口地址 :** `/listentogether/multi/record`
+
+**请求方式 :** `POST`
+
+**必选参数 :**
+
+- `roomId` : 一起听房间 ID（分享链接里的 `roomId`）
+- `userSubjectId` : 首次调用必须。可从 heartbeat 响应的 `roomInfoDTO.roomEndOrpheus` URL 查询参数里取，或取 `roomPlaySongInfo.playSong.songRelationId`（通常同值）；用于报告页展示当前查看者的数据。
+
+**返回关键字段 :**
+
+```js
+{
+  data: {
+    totalRcmdSongCount: 2,      // 推荐歌曲数
+    totalLikeCount: 0,          // 总点赞数
+    totalCollectCount: 0,       // 总收藏数
+    totalUserCount: 7,          // 一起听人数
+    totalSongCount: 0,          // 总歌曲数
+    sendZanCount: 0,
+    totalRedCount: 0,
+    listenTime: 60000,          // 总听歌时长，毫秒
+    user: { userId, nickname, avatarUrl, ... }, // 当前查看者
+    popSongSource: 'ROOM',      // ROOM=房间推荐，OWNER=房主推荐
+    popSongDTOList: [{
+      songId, songName, artistNames, picUrl,
+      likeCnt, listenUserCnt, playCount, zan, redCnt
+    }],
+    listenUserList: [{ userId, nickname, avatarUrl, ... }]
+  }
+}
+```
+
+> 这是只读报告接口，不参与实时队列/播放控制。`popSongDTOList` 是报告页的“最受欢迎歌曲 TOP”，不是 `/listentogether/multi/match/wait/song/list` 的待播队列。
 
 ### batch 批量请求接口
 
@@ -5631,9 +6407,9 @@ let data = encodeURIComponent(
 
 **可选参数** `id`: 用户 id, 传入后可获取指定用户的会员任务, 不传入则获取当前登录用户的会员任务
 
-**接口地址 :** `/vip/task/v1`
+**接口地址 :** `/vip/tasks/v1`
 
-**调用例子 :** `/vip/task/v1` `/vip/task/v1?id=32953014`
+**调用例子 :** `/vip/tasks/v1` `/vip/tasks/v1?id=32953014`
 
 ### 黑胶乐签详情
 
@@ -6036,9 +6812,9 @@ let data = encodeURIComponent(
 
 !> 只能设置当前CategoryId下的tags, 不能设置其他CategoryId下的tags, 否则会报错
 
-**接口地址 :** `/recommend/category/config`
+**接口地址 :** `/recommend/category/set`
 
-**调用例子 :** `/recommend/category/config?tags=10004,10015&categoryId=1000`
+**调用例子 :** `/recommend/category/set?tags=10004,10015&category=1000`
 
 ### 热搜列表风格ID获取
 
