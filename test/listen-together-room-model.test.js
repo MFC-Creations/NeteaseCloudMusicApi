@@ -12,8 +12,12 @@ try {
 } catch (error) {
   const dynamicImport = new Function('specifier', 'return import(specifier)')
   before(async () => {
-    model = await dynamicImport('../public/listen_together_multi/js/room-model.mjs')
-    storeModule = await dynamicImport('../public/listen_together_multi/js/room-store.mjs')
+    model = await dynamicImport(
+      '../public/listen_together_multi/js/room-model.mjs',
+    )
+    storeModule = await dynamicImport(
+      '../public/listen_together_multi/js/room-store.mjs',
+    )
     sync = await dynamicImport('../public/listen_together_multi/js/sync.mjs')
   })
 }
