@@ -1485,6 +1485,10 @@ tags: 歌单标签
 
 **接口地址 :** `/lyric/new`
 
+> **⚠️ 注意 `lrc.lyric` 的格式**：在 `/lyric/new`（上游 `/api/song/lyric/v1`）里，`lrc.lyric` **不一定**是传统 `[mm:ss.xxx]` LRC 文本——实测很多歌曲返回的是与 `yrc.lyric` 类似的**换行分隔逐行 JSON**（`{"t":毫秒,"c":[{"tx":"..."}]}`，首行 `t` 可能为 `-1`）。客户端解析时请先判断行首是不是 `{`（按逐行 JSON 解析），解析失败再退回 LRC 时间标签正则；若想要纯 LRC 文本可调 `/lyric`（上游 `/api/song/lyric`）。本仓库 demo 的 `lyrics.mjs` 已兼容两种格式。
+>
+> 另外 `/lyric/new` 请求参数里 `lv`/`tv` 为 `0` 时部分歌曲歌词仍会带逐字 JSON；不要假设 `lrc.lyric` 直接能过 LRC 正则。
+
 **调用例子 :** `/lyric/new?id=1824020871`
 
 相关讨论可见: [Issue](https://github.com/Binaryify/NeteaseCloudMusicApi/issues/1667)
@@ -3935,13 +3939,13 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 | 接口 | 不入房 | 拿到什么 |
 |---|---|---|
-| `/listentogether/multi/landing/info/get` | ✅ | 分享落地页预览：`roomStatus`、`inviter`、`others[]`（在场的人 + 头像昵称）、`songData`（在播歌曲） |
+| `/listentogether/multi/landing/info` | ✅ | 分享落地页预览：`roomStatus`、`inviter`、`others[]`（其他成员展示列表）、`roomCreator`、`songData`（在播歌曲）。注意本仓库路由**没有 `/get`**（`/landing/info/get` 是上游 path，按文件名生成的路由是 `/landing/info`） |
 | `/listentogether/multi/match/room/user/list` | ✅ | 成员名单 `multiLtRoomUserDTOList` + `totalUserNum` |
 | `/listentogether/multi/match/room/user/info` | ✅ | 成员详情 `multiLtRoomUserDTO` + `songInfoVo` |
 | `/listentogether/multi/match/wait/song/list` | ✅ | 全量待播队列（可翻页） |
 | `/listentogether/multi/match/msg/history` | ✅ | 聊天历史（可翻页） |
 | `/listentogether/multi/match/played/song/list` | ✅ | 已播列表 |
-| `/listentogether/multi/mutual/follows/get/v2` | ✅ | 邀请面板（互关 / 推荐用户） |
+| `/listentogether/mutual/follows/get/v2` | ✅ | 邀请面板候选（实测固定 50 条且混有非互关推荐，非纯互关列表）。注意本仓库路由**没有 `/multi/`**（模块名 `listentogether_mutual_follows_get_v2.js`） |
 | `/listentogether/multi/chatroom/token` | ✅ | **云信 IM 凭据**（`accId` + `token`）→ 能连上聊天室收实时帧 |
 | `/listentogether/multi/chatroom/addr` | ✅ | 聊天室地址 |
 | `/listentogether/multi/chatroom/history` | ✅ 但空 | 原始 IM 历史拿不到（实测 `data: {}`），历史要走 `msg/history` |
@@ -4051,12 +4055,12 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 **必选参数 :**
 `operate` : 操作类型
-  - `1` : 添加
-  - `2` : 顶歌（移到队列最前）
-  - `3` : 点赞当前播放歌曲
-  - `4` : 切歌
-  - `5` : 红心（只发 IM 广播，不加入个人收藏！）
-  - `7` : 删除（只能删自己点的歌）
+  - `1` : 添加（`songId` 传要加的歌，`bizId` 传空或 `0`）
+  - `2` : 顶歌（`songId`/`bizId` 取待播队列目标行）
+  - `3` : 一起听点赞（作用于**服务端当前播放曲**，只影响房间 `zanCnt`，不写个人喜欢列表）
+  - `4` : **切歌**（切掉服务端当前播放的歌、改播队列下一首；`songId`/`bizId` 必须传**服务端当前曲** `status/get` 的 `roomPlaySongInfo.playSong` 的值，不是队列里某一行、也不是本地已提前切到的歌）
+  - `5` : 红心广播（只发房间 IM 广播 `operate=5`，作用于服务端当前曲，不单独写个人喜欢列表；官方红心按钮是「先 `/song/like` 再发 `operate=5`」）
+  - `7` : 删除（`songId`/`bizId` 取队列行；官方 UI 只对 `selfRcmd === true` 即自己推荐的歌显示删除）
 
 **关于「添加」（`operate=1`）的冷却：**
 
@@ -4072,7 +4076,7 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 - **查询已喜欢列表**：调用 `/likelist?uid=<uid>`（上游 `/api/song/like/get`）。
 - **查询是否已喜欢**：调用 `/song/like/check?ids=<songId>`。
 
-**响应附带数据**：`song/operate` 成功后，响应体内通常会附带最新的 `roomSongInfo`（含新播放的歌曲和最新 `version`）。
+**成功与失败判定**：业务失败时仍可能返回 HTTP 200，需检查 **`data.result === false`**，失败原因在 **`data.failedMsg`**（不是顶层 `msg`）。切歌成功的实测返回文案示例为「有足够多的人不想听，切歌成功！」。操作成功后响应体通常附带 `roomSongInfo`（含新播放歌曲和最新 `version`）。
 
 #### 9. 多人一起听 - 获取聊天历史
 
@@ -4080,7 +4084,12 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 - 普通房（公房 + 私房，`specialOperate === false`）：`/listentogether/multi/match/msg/history`
 - 特殊房（`specialOperate === true`）：`/listentogether/multi/special/msg/history`
 
-**关键字段：** `records[].onlyCanSeeUserIds` 非空表示该消息只对列表内的 uid 可见；`interactType=2` 代表顶歌，`interactType=5` 代表红心。
+**请求参数（本仓库模块吃平铺参数，内部自己拼 `page`）：** `roomId`、`direction`（默认 0，更早一页）、`size`（默认 20）、`cursor`（上一页返回的 `page.cursor`）。**注意**：这个模块**不收** `page` JSON 字符串参数（传了会被忽略回默认 `size=20`），这与 `/wait/song/list` 吃 `page` JSON 字符串正好相反，别搞混。
+
+**返回关键字段：**
+- `data.records[]`、`data.page{ size, cursor, more }`（`more=true` 时用 `cursor` 拉更早一页）、`data.pinnedMessage`（置顶消息，单独展示在聊天顶部）。
+- **消息主键在 `serverExt.msgId`**：记录的顶层 `msgId` / `messageId` 实测**恒为 `null`**，普通聊天的消息号在 `serverExt.msgId`（与 IM 实时帧 `custom.serverExt.msgId` 同源同值）。做「历史 + IM」合并去重时**优先用 `serverExt.msgId`**（不要用 IM 的随机 `idClient` 去比）；没有主键的系统提示（部分切歌/邀请提示 `serverExt` 为 `null`/`{}`）再退回「同 `sendUid` + 同正文 + 约 3 秒时间窗内」兜底判重。
+- `onlyCanSeeUserIds` 是上游给的定向可见标记（非空时官方/客户端可按需过滤）；`interactType=2` 顶歌、`interactType=5` 红心。
 
 > **文案怎么选**：`imChatRoomMsgBody` 分主态/客态两份文案——`text` 是公共客态文案，`mainStateText` 是发送人主态文案。原生客户端只比较 `mainStateUids[0]`：等于当前 uid 就展示 `mainStateText`，否则展示 `text`。两条文案都是拼好的中文叙述句，**不是占位符**；带 `%s` 占位符的是 `multiLtRoomUserAgg.text/nextText`（房间文案），与此无关。
 >
@@ -4325,20 +4334,39 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 - `playlistId` : 选歌面板当前歌单 ID
 - `roomId` : 一起听房间 ID
 
-**返回 :** `data` 为数组；每项至少包含：
+**返回 :** `data` **直接是数组（裸数组，不是 `data.songs`）**；每项包含 `songData` / `rcmdTag` / `alg` / `score`：
 
 ```js
-{
-  songData: {
-    id, name, ar, al, alia, ...
-  },
-  rcmdTag: '推荐标签'
-}
+[
+  {
+    songData: {
+      id, name, alias: [...],
+      artists: [{ name, id, ... }],          // 注意是 artists，不是 v3 的 ar
+      album: { name, id, picUrl, ... },      // 注意是 album，不是 v3 的 al
+      ...
+    },
+    rcmdTag: '大家可能喜欢',                  // 实测值，服务端下发的推荐标签
+    alg: 'alg-music-rec-SMU-tag_song',
+    score: 0
+  }
+]
 ```
 
-> `isRecommend` / `rcmdTag` 都由服务端下发。官方 RN 是按歌曲 ID 建索引、把推荐数组拼到普通歌单前面，所以推荐项显示在顶部。
->
-> 没有活动房间或当前没有推荐结果时，`data` 可能是空数组；需要用活动房间的 `playlistId` + `roomId` 测试。
+> - 官方 RN 会把推荐按 `songId` 置顶并打「荐」标。置顶后**后续歌单页**（如 `/playlist/track/all` 用 `limit/offset` 拉的曲目）仍可能包含已被置顶推荐的歌曲（实测 10 首置顶中有 2 首出现在第 2 页），客户端续拉时必须按已置顶 `songId` 过滤去重。
+> - 推荐接口一次返回、**本身不分页**；`roomId` 需为真实存在的房间 id（传编造的 roomId 会返回 `code=200` 但 `data=[]`）。
+
+#### 12.3.1 选歌面板的歌源接口（搜索 / 歌单 / 喜欢 / 权限）
+
+推荐接口 `/playlist/song/rcmd` 只给推荐的那一小撮歌；完整的选歌面板通常配合这些通用接口（本仓库都已内置）：
+
+| 接口 | 参数 | 说明 |
+|---|---|---|
+| `/cloudsearch` | `keywords`、`type=1`、`limit`、`offset` | **搜歌推荐用它**：返回 `result.songs[]` 为 v3 形状（`ar`/`al`），带 `al.picUrl` |
+| `/user/playlist` | `uid`、`limit`、`offset` | 用户歌单（返回**顶层 `playlist`** 数组 + `more`）。「我喜欢的音乐」按 **`specialType === 5`** 识别（它可能不在第一页，需翻页找，别直接拿 `playlist[0]`）；「创建的歌单」排除 `specialType === 5` |
+| `/playlist/track/all` | `id`、`limit`、`offset` | 歌单曲目分页，返回**顶层 `songs`**（v3 `ar`/`al` 形状） |
+| `/listentogether/multi/song/privilege/check` | `ids`（JSON 数组字符串，如 `["123"]`） | 加歌前查权限：`data.songPirviledgeMap[id].canRcmd !== true` 表示不可推荐（缺失/false 都应置灰禁用） |
+
+> **别用旧 `/search` 做面板搜歌**：旧 `/search` 返回的 `songs[]` 是老扁平形状（`album`/`artists`），且实测 `album` 里只有 `picId`、**没有 `picUrl`**，直接取 `picUrl` 封面会全空白。`/cloudsearch` 直接给 `al.picUrl`。
 
 #### 12.4 多人一起听 - 房间辅助接口
 
@@ -4598,6 +4626,12 @@ const magic = '3go8&$8*3*3h0k(2)2'
 
 **可选参数 :** `songId` : 当前歌曲 id，部分推荐会参考它
 
+**实测注意（2027-01-02）**：
+
+1. **固定返回 50 条，`limit` / `offset` 参数无效**（传 `limit=5` 与 `limit=100&offset=100` 返回的 50 人顺序完全一致）。
+2. **`mutualFollowLists` 不是纯互关列表**：里面混有推荐用户/最近互动用户，实测其中 `userInfo.mutual === true` 的比例可以很低（某次 50 条中为 0 条），别直接拿它当「我的互关好友」展示；`userInfo` 下还有 `online`、`inRoom`、`recommendReasons` 等状态字段。
+3. 想要**全量真实互关**：分别分页拉 `/user/follows?uid=<uid>&limit=50&offset=…`（返回**顶层 `follow`** 数组，不是 `data.follow`）与 `/user/followeds?uid=<uid>&limit=50&offset=…`（返回**顶层 `followeds`** 数组），按 `userId` 求交集；原候选接口已有的项可合并保留 `online/inRoom` 标签。
+
 **返回关键字段 :**
 
 ```js
@@ -4610,7 +4644,7 @@ const magic = '3go8&$8*3*3h0k(2)2'
       recommendReasons: ['...'], description, tags,
       customNickname, type, name, orpheus, // AI 机器人字段
       streak: { currentDays, historyMaxDays, status }
-    }], // 实测约 50 个候选
+    }], // 固定 50 个候选（见下方实测说明）
     multiGroupLists: [{
       groupId, groupMemberNum,
       groupMembers: [{ uid, nickname, avatar }],
@@ -4634,9 +4668,14 @@ const magic = '3go8&$8*3*3h0k(2)2'
 
 **邀请 :** `/listentogether/multi/invite`
 
-参数 : `roomId`、`groupIds`（数组或 JSON 字符串）、`inviteUids`（数组或 JSON 字符串）。
+参数 : `roomId`、`groupIds`（数组或 JSON 字符串，可留空）、`inviteUids`（数组、JSON 数组字符串或逗号分隔；模块也兼容参数名 `invitedUids`）。
 
-返回 : `data.result` 为布尔值，失败时看 `failedMessage`。
+返回 : `data.result` 为布尔值，失败时看 `data.failedMsg || data.failedMessage`。
+
+**投递行为（实测）**：
+- 邀请通过**私信卡片**发给对方（「我们一起听歌吧！…加入多人一起听」），不是房间聊天消息。
+- **非互关用户也能收到**（关注了未回关的陌生人即可），且**可重复投递**，不受陌生人私信「24 小时仅 1 条文本消息」的限制（那条限制只针对文本）。
+- **但 `data.result: true` 只代表接口受理、不代表对方一定收到**：传空 `inviteUids` 或不存在的 uid，接口同样返回 `{code:200, data:{result:true}}`。是否送达要以私信侧为准；UI 对非互关手动添加的邀请建议弹二次确认防误骚扰。
 
 **开始消息 :** `/listentogether/multi/start/msg`
 
