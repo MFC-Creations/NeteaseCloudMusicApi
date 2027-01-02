@@ -15,9 +15,7 @@ try {
     emojiText = await dynamicImport(
       '../public/listen_together_multi/js/emoji-text.mjs',
     )
-    picId = await dynamicImport(
-      '../public/listen_together_multi/js/pic-id.mjs',
-    )
+    picId = await dynamicImport('../public/listen_together_multi/js/pic-id.mjs')
   })
 }
 
@@ -53,9 +51,9 @@ describe('picId → URL（官方 ImageUrlUtils 等价算法）', () => {
       'https://p1.music.126.net/MgrERz_auwIi5Km64TxwjQ==/109951169154658797.jpg',
     )
     assert.ok(
-      picId.picIdToUrl('109951169154658797', 'jpg', 100).endsWith(
-        '?param=100y100',
-      ),
+      picId
+        .picIdToUrl('109951169154658797', 'jpg', 100)
+        .endsWith('?param=100y100'),
     )
     assert.ok(!picId.picIdToUrl('109951169154658797', 'jpg').includes('param='))
   })
@@ -191,7 +189,9 @@ describe('静态文字表情表', () => {
     assert.strictEqual(emojiText.DOUDUO_EMOJI_IDS.length, 23)
     const names = emojiText.EMOJI_EMOJI_IDS.map((item) => item.name)
     assert.ok(names.includes('大笑'))
-    assert.ok(emojiText.DOUDUO_EMOJI_IDS.some((item) => item.name.includes('多多')))
+    assert.ok(
+      emojiText.DOUDUO_EMOJI_IDS.some((item) => item.name.includes('多多')),
+    )
     const item = emoji.normalizeEmoji({
       emojiName: '大笑',
       picIdStr: emojiText.EMOJI_EMOJI_IDS[0].id,

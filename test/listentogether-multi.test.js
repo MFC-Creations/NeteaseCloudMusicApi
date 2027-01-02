@@ -358,7 +358,10 @@ describe('social emoji endpoints', () => {
       emojiGroupId: '3001',
     })
     assert.strictEqual(collect.uri, '/api/social/emoji/collect')
-    assert.deepStrictEqual(collect.data, { emojiId: '3009', emojiGroupId: '3001' })
+    assert.deepStrictEqual(collect.data, {
+      emojiId: '3009',
+      emojiGroupId: '3001',
+    })
 
     const cancel = capture(socialCancel, { emojiIds: '["3009","3010"]' })
     assert.strictEqual(cancel.uri, '/api/social/emoji/cancel')
@@ -373,7 +376,9 @@ describe('social emoji endpoints', () => {
   it('passes imgs through to social/emoji/upload with preserveBigInt', async () => {
     let call
     const result = await socialUpload(
-      { imgs: '[{"picId":"109951174580578498","format":"png","width":0,"height":0}]' },
+      {
+        imgs: '[{"picId":"109951174580578498","format":"png","width":0,"height":0}]',
+      },
       (uri, data, options) => {
         call = { uri, data, options }
         return { body: { code: 200, data: {} } }
