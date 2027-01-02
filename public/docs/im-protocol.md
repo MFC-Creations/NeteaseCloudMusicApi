@@ -1,7 +1,7 @@
 # IM 协议
 
 > **两条通道，别搞混**
-> - **匹配通知总线**（进入匹配池 → 匹配成功）：本仓库走 HTTP 轮询，见 [`/listentogether/multi/match/poll`](home.md#21-多人一起听---匹配事件http-轮询必须)。
+> - **匹配通知**（进入匹配池 → 候选事件）：走 **musicLink WebSocket**（2027-01-03 起上游关闭 HTTP 轮询；`/listentogether/multi/match/poll` 已内置 WS 桥接保持兼容），见 [`home.md`「多人一起听 - 匹配事件」](home.md)。
 > - **房间内消息**（播放状态、成员变化、聊天）：走云信 NIM 聊天室，本文档讲的就是这一条。
 >
 > 凭据用 `/listentogether/multi/chatroom/token` 拿（`roomId` 传 chatRoomId，纯数字）。

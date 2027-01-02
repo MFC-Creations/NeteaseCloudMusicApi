@@ -58,6 +58,7 @@
           <input type="text" id="song-id" placeholder="匹配用歌曲 id" />
           <input type="text" id="match-seconds" placeholder="秒数" value="60" />
           <button data-action="match" data-write="1">进匹配池收候选</button>
+          <button data-action="matchCancel" data-write="1">取消匹配</button>
         </div>
         <div class="row">
           <button data-action="sample">离线样例（静态）</button>
@@ -220,6 +221,7 @@
 
         <section class="block">
           <h3>候选房号（匹配池）</h3>
+          <div class="match-banner" id="match-banner" hidden></div>
           <ul class="list" id="candidate-list"></ul>
         </section>
       </div>

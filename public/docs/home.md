@@ -3836,17 +3836,28 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 #### 2. 多人一起听 - 进入匹配池（公房）
 
-说明 : 登录后调用此接口，进入公房匹配池。**只调用本接口无法完成匹配**：匹配成功的通知走 IM 通道，**必须同时轮询** `/listentogether/multi/match/poll`（见 2.1），拿到 `roomId` 后立即调用 `/listentogether/multi/match/ack`。匹配通知不确认的话，会话约 30 秒后过期（`/listentogether/multi/match/status/get` 会转空）。
+说明 : 登录后调用此接口，进入匹配池。**只调用本接口无法完成匹配**：匹配成功事件通过 musicLink 长连接下发，**必须同时监听**（推荐直连 musicLink WebSocket，或轮询本仓库已做桥接的 `/listentogether/multi/match/poll`，见 2.1），拿到候选 `roomId` 后再调用 `/listentogether/multi/match/ack` 确认加入。收到 `ready` 后若不 ack，会话约 30 秒后过期（`/listentogether/multi/match/status/get` 会转空）。
+
+**进池返回与错误处理（实测）**：
+
+- 成功：`code=200, data.success=true, maxWaitTimeMills=30000`。
+- `data.success=false, data.failedType="MULTI_MATCH_ALREADY_IN_MATCH"`：**已经在匹配池中**，不要当致命错误中断，继续监听候选即可。
+- `data.success=false, data.failedType="MULTI_MATCH_ALREADY_IN_ROOM"`：账号已在房间中（看 `existedRoomId`），需先退出当前房间再匹配。
+- **HTTP 493 `{code:493, message:"该歌曲无法多人一起听"}`**：**歌曲级匹配限制**，与加歌权限 `canRcmd` 不是一回事（有些歌能加进房间却不能进匹配池，例如《晴天》186016 实测进池返回 493；偶发也会返回 `code=301 系统错误`）。前端应常驻展示原因并允许换歌重试，不要一闪而过。
 
 **必选参数 :** `songId` : 初始歌曲 id
 
 **接口地址 :** `/listentogether/multi/match`
 
-**说明 :** 通过 `match` 匹配进入的房间 `roomType = "MULTI_MATCH_SONG"`；它的 `roomBizType` 仍可能是 `2`，所以匹配房要用 `roomType` 判断。
+**说明 :** 匹配房的 `roomType` 与好友公房一样是 `"MULTI_MATCH_SONG"`，`roomBizType` 也可能同为 `2`（公房）或 `3`（匹配房）——**不能单靠 `roomType`/`roomBizType` 区分匹配房与公房**，应以是否来自匹配池为准。
 
-#### 2.1 多人一起听 - 匹配事件（HTTP 轮询，必须）
+#### 2.1 多人一起听 - 匹配事件（musicLink 长连接 / 轮询桥接）
 
-说明 : 进入匹配池后，官方客户端靠一条 mini NIM 长连接收 `STRANGER_MULTI_MATCH_WAIT_ACK` 通知。那条连接需要裸 TCP + 加密握手，浏览器和服务端都很难复现；同一套消息也能走 HTTP 轮询通道拿到，本仓库把它封成了下面这个接口。
+说明 : **2027-01-03 实测**：上游已关闭匹配 HTTP 轮询（`link/info` 返回 `openPolling:false`、`polling/msg` 返回 `closePolling:true` 且空 `msgList`），匹配通知改走官方自建的 **musicLink WebSocket**：`wss://msg.music.163.com/notify?token=...`（地址在 `/im/service/link/info` 的 `data.linkAddress` 里）。URL 里的 `token` 已完成鉴权，**Node 22+ 全局 `WebSocket` 与浏览器 `new WebSocket(url)` 不带 Cookie 头即可直连**，帧外层与旧 `msgList` 元素一致，可直接用本仓库的 `util/musiclink.js` 解析。
+
+为了兼容已有调用方，本仓库同时提供两种用法：
+1. **浏览器 / 前端直连（推荐，实时推）**：先调 `/im/service/link/info` 拿 `linkAddress[0]` 直接 `new WebSocket`；参考实现见 demo `public/listen_together_multi/js/match-ws.mjs`。
+2. **沿用 HTTP 接口（已自动桥接）**：调下面这个 `/listentogether/multi/match/poll`——它先照旧试 HTTP 轮询，遇到 `closePolling:true` 会自动改连 musicLink WebSocket 监听返回，调用方完全不用改代码。
 
 **接口地址 :** `GET /listentogether/multi/match/poll`
 
@@ -3857,6 +3868,10 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 - `ack` : 是否自动确认消息（默认 `true`）
 - `raw` : 是否在 `data.list` 里附带原始消息（默认 `false`）
 - `imScene` : 场景，JSON 数组字符串，默认 `["listen_together"]`
+- `channel` : 传 `musiclink` 强制走 musicLink WebSocket（跳过 HTTP 轮询试探）
+- `musicLink` : 默认 `true`（`closePolling:true` 时自动桥接 musicLink）；传 `false` 关闭桥接，退回立即返回空列表
+
+> 桥接说明：当触发 musicLink 桥接时，服务端会在 `wait` 秒预算内保持 WS（`wait` 未传时默认监听 8s），收到首批事件后再留 800ms 收齐同批即返回并关闭连接。返回 `data.channel` 标明本次通道（`'polling'` 或 `'musicLink'`），WS 连接不带 Cookie 头、不消耗 HTTP ack 队列。
 
 **成功返回 :**
 
@@ -3881,7 +3896,8 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
     "messages": 1,
     "acked": ["3f2c9a7e5b1d4c8e9a0b7c6d5e4f3a2b"],
     "rounds": 1,
-    "closePolling": false,
+    "closePolling": true,
+    "channel": "musicLink",
     "pollingIntervalSeconds": 10
   }
 }
@@ -3909,7 +3925,7 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 | 接口 | 请求体 | 说明 |
 | --- | --- | --- |
-| `POST /im/service/link/info` | `{"imScene":"[\"listen_together\"]"}` | 取长连接地址与轮询参数：`pollingIntervalSeconds`（实测 10s）、`pollingMsgSize`、`openPolling` |
+| `POST /im/service/link/info` | `{"imScene":"[\"listen_together\"]"}` | 取长连接地址与参数：`linkAddress`（musicLink wss 地址数组）、`openPolling`（现实测 `false`）、`openMusicLink`（`true`）、`closeYunXinLink`（`true`） |
 | `POST /im/service/polling/msg` | `{"imScene":"[\"listen_together\"]","limit":100}` | 取消息，响应 `data.msgList[]` |
 | `POST /im/service/ack/msg` | `{"msgIds":"[\"id1\"]"}` | 确认消息 |
 | `POST /im/service/offline/msg/query` | `{"bizType":[...],"distanceSeconds":3600,"limit":100}` | 离线消息（按 bizType + 时间窗查，不是 imScene） |
@@ -3920,9 +3936,9 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 - 消息的 `data` 字段是 **JSON 字符串**，要再 `JSON.parse` 一次才是 `serverExt`；
 - `m` 是位掩码，`m & 1 === 0`（或 `m` 缺省）表示**这条消息需要确认**；
 - 上游没有游标，没确认的消息会重复投递，**必须按 `id` 去重**；
-- `closePolling: true` 表示当前没有活跃场景，可以停轮询；
+- **`closePolling: true`（2027-01-03 起）表示 HTTP 轮询通道已被上游关闭**（即使你在匹配池中也会返回 true），请改走 musicLink WS 或使用本仓库已桥接的 `/match/poll`；
 - 这批接口走 `music.163.com` 明文 HTTP + `application/json` 请求体，不在易盾反作弊清单里，不要加 `checkToken`；
-- 匹配通知只在这条总线上，**房间内的播放状态、成员变化、聊天不走这里**（那些在 NIM 聊天室，凭据用 `/listentogether/multi/chatroom/token` 拿）。
+- **匹配通知**走上面这条匹配事件通道（现以 musicLink WS 为主），**房间内的播放状态、成员变化、聊天不走这里**（那些在云信 NIM 聊天室 `chatwl*`，凭据用 `/listentogether/multi/chatroom/token` 拿）。
 
 **错误码 :**
 

@@ -32,6 +32,7 @@ import {
 } from './picker-songs.mjs'
 import { normalizeMemberInfo } from './member-card.mjs'
 import { imgUrl } from './media.mjs'
+import { createMatchSocket } from './match-ws.mjs'
 
 const store = createStore()
 
@@ -48,6 +49,11 @@ const state = {
   auth: { loggedIn: false, anonymous: false, uid: '' },
   metaSongId: '', // 已经补过歌名的 songId
   offlineSim: false, // 离线活房间模拟器模式（免登录、不碰真实账号）
+  matchActive: false,
+  matchChannel: '', // musicLink-ws | poll
+  matchWsStatus: '',
+  matchError: '',
+  matchDeadline: 0,
   playedSort: 1, // 已播排序：1=热度 2=时间
   lyrics: { songId: '', lines: [], index: -1, renderedSongId: '', status: '' },
   memberCard: { open: false, loading: false, error: '', info: null },
@@ -426,6 +432,8 @@ function resetPlayer(virtual = false) {
 }
 
 function leaveSimMode() {
+  stopMatchListeners()
+  state.matchActive = false
   if (!state.offlineSim && !api.state.transport && !offlineSim) return
   if (offlineSim) {
     offlineSim.stop()
@@ -557,32 +565,218 @@ async function connectIm() {
 }
 
 /** 进匹配池并收候选房号（不 ack 就是旁观）。 */
-async function runMatch(seconds = 60) {
-  const songId = $('song-id').value.trim()
-  if (!songId) {
-    log('需要歌曲 id', 'err')
+// ── 匹配监听（优先浏览器直连 musicLink WS，回退服务端桥接的 /match/poll） ──
+let matchSocket = null
+let matchStopTimer = null
+let matchPollTimer = null
+
+function stopMatchListeners() {
+  if (matchSocket) {
+    matchSocket.close()
+    matchSocket = null
+  }
+  if (matchStopTimer) {
+    clearTimeout(matchStopTimer)
+    matchStopTimer = null
+  }
+  if (matchPollTimer) {
+    clearTimeout(matchPollTimer)
+    matchPollTimer = null
+  }
+}
+
+async function finishMatchListen(reason) {
+  if (!state.matchActive) return
+  state.matchActive = false
+  stopMatchListeners()
+  await api.matchCancel().catch(() => {})
+  log(`匹配监听结束（${reason}）：共收到 ${state.candidates.length} 个候选房，已退出匹配池（候选仍可点「旁观 / 加入」）`)
+  render()
+}
+
+/** 处理一个匹配事件（来自 musicLink WS 或服务端 /match/poll）。 */
+function handleMatchEvent(event, seen) {
+  if (!state.matchActive || !event) return
+  if (event.type === 'failed') {
+    state.matchError = '匹配未成功（' + (event.failedType || 'MATCH_FAILED') + '），可换歌重试'
+    log(state.matchError, 'err')
+    render()
     return
   }
-  await api.matchEnter(songId)
-  log('已进匹配池，等待候选…')
-  const deadline = Date.now() + seconds * 1000
-  const seen = new Set(state.candidates.map((c) => c.roomId))
-  while (Date.now() < deadline) {
-    const body = await withEpoch(() => api.matchPoll({ wait: 15, ack: false }))
-    if (!body) return
-    capture('matchPoll', { songId }, body)
-    store.apply('match', body, { now: Date.now(), source: 'match/poll' })
-    for (const event of body?.data?.events || []) {
-      if (!event.roomId || seen.has(event.roomId)) continue
-      seen.add(event.roomId)
-      state.candidates.push(event)
-      log(`候选房 ${event.roomId}（chatRoomId ${event.chatRoomId || '-'}）`)
+  if (!event.roomId || seen.has(event.roomId)) return
+  seen.add(event.roomId)
+  // 只放进候选列表，不 apply('match') 覆盖当前模型 roomId（还没 ack 进这个房！）
+  state.candidates.push(event)
+  log(`候选房 ${event.roomId}（chatRoomId ${event.chatRoomId || '-'}）`)
+  render()
+}
+
+function startMatchPollLoop(songId, deadline, seen, epochAtStart) {
+  state.matchChannel = 'poll'
+  render()
+  const tick = async () => {
+    if (!state.matchActive || epochAtStart !== epoch || Date.now() >= deadline) {
+      finishMatchListen('到达监听时长')
+      return
     }
-    render()
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    try {
+      const body = await api.matchPoll({
+        wait: Math.min(15, Math.max(1, Math.ceil((deadline - Date.now()) / 1000))),
+        ack: false,
+      })
+      if (!state.matchActive || epochAtStart !== epoch) return
+      capture('matchPoll', { songId }, body)
+      for (const event of body?.data?.events || []) {
+        handleMatchEvent(event, seen)
+      }
+      if (!body?.data?.events?.length && body?.data?.closePolling && body?.data?.channel !== 'musicLink') {
+        state.matchError =
+          'HTTP 轮询已被上游关闭（closePolling=true），musicLink 桥接也暂未取得事件（可用浏览器长连接重试）'
+      }
+    } catch (error) {
+      log('匹配轮询异常：' + error.message, 'err')
+    }
+    if (!state.matchActive) return
+    matchPollTimer = setTimeout(tick, 1500)
   }
-  await api.matchCancel().catch(() => {})
-  log('已取消匹配')
+  tick()
+}
+
+async function runMatch(seconds = 60) {
+  if (state.offlineSim) {
+    log('离线模拟房间不进真实匹配池（点「离线样例（静态）」退出模拟）', 'err')
+    return
+  }
+  const songId = $('song-id').value.trim()
+  if (!songId) {
+    log('需要匹配用歌曲 id（注意：部分歌虽能加歌但不能进匹配池，会返回 493）', 'err')
+    return
+  }
+  stopMatchListeners()
+  bumpEpoch()
+  const epochAtStart = epoch
+  state.candidates = []
+  state.matchError = ''
+  state.matchActive = false
+  state.matchWsStatus = ''
+  render()
+
+  // 1. 进匹配池：区分 493 / ALREADY_IN_MATCH / ALREADY_IN_ROOM / 普通 success=false
+  let enterData = {}
+  try {
+    const res = await api.matchEnter(songId)
+    enterData = res?.data || {}
+  } catch (error) {
+    const body = error?.body || {}
+    const msg = body.message || body.msg || error.message || '未知错误'
+    state.matchError =
+      body.code === 493 || String(msg).includes('无法多人一起听')
+        ? `该歌曲无法进入匹配池（code=493：${msg}）。这是歌曲级限制，与「加歌 canRcmd 权限」不同。`
+        : `进匹配池失败（code=${body.code || '-'}）：${msg}`
+    log(state.matchError, 'err')
+    render()
+    return
+  }
+  if (epochAtStart !== epoch) return
+
+  if (enterData.success === false) {
+    const failedType = String(enterData.failedType || '')
+    if (failedType === 'MULTI_MATCH_ALREADY_IN_MATCH') {
+      log('账号已在匹配池中（MULTI_MATCH_ALREADY_IN_MATCH），继续监听候选事件')
+    } else if (failedType === 'MULTI_MATCH_ALREADY_IN_ROOM') {
+      state.matchError = `账号当前已在房间 ${enterData.existedRoomId || ''} 中，先退出当前房间再进匹配池`
+      log(state.matchError, 'err')
+      await api.matchCancel().catch(() => {})
+      render()
+      return
+    } else {
+      state.matchError = `进匹配池返回 success=false：${enterData.failedMsg || enterData.failedType || '未知原因'}`
+      log(state.matchError, 'err')
+      await api.matchCancel().catch(() => {})
+      render()
+      return
+    }
+  }
+
+  const maxWaitMs = Number(enterData.maxWaitTimeMills) || 30000
+  log(
+    `已进匹配池（歌曲 ${songId}，官方匹配窗口 ${Math.round(maxWaitMs / 1000)}s）：开始监听候选事件`,
+  )
+  state.matchActive = true
+  const deadline = Date.now() + Math.max(seconds, 5) * 1000
+  const seen = new Set()
+
+  matchStopTimer = setTimeout(() => {
+    finishMatchListen('到达设定时长').catch(() => {})
+  }, Math.max(seconds, 5) * 1000)
+
+  // 2. 查 link/info 决定用浏览器直连 WS 还是服务端轮询（服务端内部也会桥接 WS）
+  let linkInfoData = {}
+  try {
+    const li = await api.linkInfo()
+    linkInfoData = li?.data || {}
+  } catch {
+    linkInfoData = {}
+  }
+  if (!state.matchActive || epochAtStart !== epoch) return
+
+  const urls = Array.isArray(linkInfoData.linkAddress)
+    ? linkInfoData.linkAddress
+    : linkInfoData.linkAddress
+      ? [linkInfoData.linkAddress]
+      : []
+
+  if (
+    linkInfoData.openPolling === false &&
+    urls.length &&
+    typeof WebSocket === 'function'
+  ) {
+    state.matchChannel = 'musicLink-ws'
+    let opened = false
+    // 8s 内 WS 没建连成功就回退轮询兜底
+    const fallbackTimer = setTimeout(() => {
+      if (!state.matchActive || opened) return
+      log('musicLink WS 8s 未建连成功，回退服务端 /match/poll（内部也会桥接 WS）')
+      if (matchSocket) {
+        matchSocket.close()
+        matchSocket = null
+      }
+      startMatchPollLoop(songId, deadline, seen, epochAtStart)
+    }, 8000)
+    matchSocket = createMatchSocket({
+      getUrl: async () => {
+        try {
+          const b = await api.linkInfo()
+          return b?.data?.linkAddress?.[0] || urls[0]
+        } catch {
+          return urls[0]
+        }
+      },
+      onStatus: (status, detail) => {
+        if (!state.matchActive) return
+        state.matchWsStatus = status
+        if (status === 'open') {
+          opened = true
+          clearTimeout(fallbackTimer)
+          log('musicLink 长连接已建立（浏览器直连 wss://msg.music.163.com）')
+        } else if (status === 'closed' && opened) {
+          clearTimeout(fallbackTimer)
+          log('musicLink 连接已关闭：' + (detail || ''), 'err')
+          finishMatchListen('长连接断开').catch(() => {})
+          return
+        }
+        render()
+      },
+      onEvent: (ev) => {
+        if (!state.matchActive || epochAtStart !== epoch) return
+        handleMatchEvent(ev, seen)
+      },
+    })
+    render()
+    return
+  }
+
+  startMatchPollLoop(songId, deadline, seen, epochAtStart)
 }
 
 // ── 调度 ────────────────────────────────────────────────────
@@ -1227,6 +1421,22 @@ function renderRoom() {
     (state.observerErrors.length
       ? '\n取不到：' + state.observerErrors.join('\n')
       : '')
+
+  // 匹配状态 / 常驻错误横幅（不再一闪而过）
+  const matchBanner = $('match-banner')
+  if (matchBanner) {
+    matchBanner.hidden = !(state.matchActive || state.matchError)
+    if (state.matchError) {
+      matchBanner.textContent = '⚠️ ' + state.matchError
+      matchBanner.className = 'match-banner err'
+    } else if (state.matchActive) {
+      matchBanner.textContent =
+        state.matchChannel === 'musicLink-ws'
+          ? `正在通过 musicLink 长连接找候选房${state.matchWsStatus === 'open' ? '（已连接）' : '（连接中…）'}；点击候选可先旁观再决定加入`
+          : '正在通过服务端 /match/poll 监听候选房…'
+      matchBanner.className = 'match-banner active'
+    }
+  }
 
   // 候选房号
   morph($('candidate-list'), state.candidates.length
@@ -2120,6 +2330,13 @@ const actions = {
     if (!canWrite()) return
     return runMatch(Number($('match-seconds').value) || 60)
   },
+  matchCancel: async () => {
+    stopMatchListeners()
+    state.matchActive = false
+    await api.matchCancel().catch(() => {})
+    log('已手动取消匹配并关闭事件监听')
+    render()
+  },
   createRoom: async () => {
     if (state.offlineSim) {
       log('当前在离线模拟房间：点「离线样例（静态）」或重新加载页面即可退出模拟，再对真实账号建房')
@@ -2227,6 +2444,8 @@ const actions = {
       return
     }
     im.dispose('退出房间') // 聊天室随退房被服务端关掉，先断本地连接
+    stopMatchListeners()
+    state.matchActive = false
     const body = await api.matchExit(roomId)
     capture('matchExit', { roomId }, body)
     if (body?.code !== 200) {

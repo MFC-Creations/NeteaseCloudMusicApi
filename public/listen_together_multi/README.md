@@ -146,7 +146,7 @@
 
 | 通道 | 承载什么 | 入口 |
 |---|---|---|
-| HTTP 轮询 | **匹配通知**（进入匹配池 → 匹配成功/失败） | `/listentogether/multi/match/poll`（内部封装 `/im/service/polling/msg` + `/im/service/ack/msg`） |
+| musicLink WebSocket（HTTP 桥接兜底） | **匹配通知**（进入匹配池 → 候选 `ready` / `failed`） | 直连 `/im/service/link/info` 的 `linkAddress`（wss://msg.music.163.com/notify?token=…），或调 `/listentogether/multi/match/poll`（2027-01-03 起上游关闭 HTTP 轮询，该接口已自动桥接 WS） |
 | NIM 聊天室 | **房间内消息**：30000 播放 / 30004 通知 / 30005 成员 / 30006 标签 / 30008 歌曲操作 / 30009 暂停 / 0 聊天 | `Chatroom.getInstance(...)` |
 
 房间内的播放状态、成员变化、聊天**不在 HTTP 总线上**，反过来匹配通知也不在 NIM 聊天室里。
@@ -957,10 +957,10 @@ pnpm exec mocha -r intelli-espower-loader -t 20000 \
   main.test.js test/listentogether-multi.test.js test/im-polling.test.js \
   test/listen-together-room-model.test.js test/listen-together-emoji.test.js \
   test/listen-together-im.test.js test/listen-together-features.test.js \
-  test/listen-together-offline-sim.test.js --exit
+  test/listen-together-offline-sim.test.js test/listen-together-musiclink.test.js --exit
 ```
 
-纯离线单测（不联网；当前共 **144** 条通过），覆盖快照/心跳/队列/成员/IM/聊天去重与乐观上屏、emoji/picId 算法、NIM LBS 地址解析、歌词（YRC JSON + LRC）、切歌/红心目标解析、选歌推荐置顶、成员卡、模拟器契约，以及用假 `Audio` 测播放器的「切歌跳尾守卫」与 15s 宽限窗口。
+纯离线单测（不联网；当前共 **152** 条通过），覆盖快照/心跳/队列/成员/IM/聊天去重与乐观上屏、emoji/picId 算法、NIM LBS 地址解析、歌词（YRC JSON + LRC）、切歌/红心目标解析、选歌推荐置顶、成员卡、模拟器契约，以及用假 `Audio` 测播放器的「切歌跳尾守卫」与 15s 宽限窗口。
 
 **浏览器端到端也测过**：
 - 离线活房间（不带 `NETEASE_COOKIE` 启动服务）10/10 项交互检查通过、桌面与 390px 移动端均无横向溢出、最大图片 140px；

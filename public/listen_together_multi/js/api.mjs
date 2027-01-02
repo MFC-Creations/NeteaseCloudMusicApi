@@ -115,6 +115,15 @@ export const userAccount = () => get('/user/account')
 /** 严格模式：业务 code 非 200 一律当失败（浏览器 fetch 不会因 4xx 抛异常）。 */
 export const getStrict = (path, params) => get(path, params).then(ensureOk)
 
+/**
+ * IM 服务长连接/轮询配置（`/im/service/link/info`）：
+ * 2027-01 起返回 `openPolling:false` + `linkAddress: ['wss://msg.music.163.com/notify?token=…']`。
+ */
+export const linkInfo = () =>
+  get('/im/service/link/info', {
+    imScene: JSON.stringify(['listen_together']),
+  })
+
 export const heartbeat = (roomId, timing) =>
   get('/listentogether/multi/match/heartbeat', { roomId }, timing)
 
