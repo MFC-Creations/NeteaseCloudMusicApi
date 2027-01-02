@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="data:," />
+    <title>社交表情 Demo — NeteaseCloudMusicApi</title>
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="site-header">
+        <div class="title-row">
+          <div>
+            <h1>社交表情 Demo</h1>
+            <p class="sub">
+              我的表情 / 一起听贴纸（浏览、游标分页、收藏、删除）· 上传自定义表情（multipart → NOS → 上游）·
+              评论大表情与官方表情包（只读浏览）。
+            </p>
+          </div>
+          <nav class="top-nav" aria-label="页面导航">
+            <a href="#sec-mine">我的表情</a>
+            <a href="#sec-upload">上传表情</a>
+            <a href="#sec-comment">评论大表情</a>
+            <a href="#log">运行日志</a>
+          </nav>
+        </div>
+
+        <div class="cookie-bar">
+          <label class="inline-label" for="cookie-input">Cookie</label>
+          <input
+            id="cookie-input"
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="可留空：服务端会用 NETEASE_COOKIE 兜底；填写后自动保存到 localStorage[social_demo_cookie]"
+          />
+          <button id="save-cookie" class="btn" type="button">保存并检查登录</button>
+          <button id="clear-cookie" class="btn btn-ghost" type="button">清空</button>
+          <span id="auth-badge" class="badge badge-neutral" role="status">登录态：检查中…</span>
+        </div>
+        <p id="cookie-hint" class="hint"></p>
+        <p class="hint">
+          所有请求都走本仓库路由（同源相对路径），自动带 <code>timestamp=Date.now()</code> 绕开服务端 2 分钟响应缓存；
+          写接口（收藏 / 删除 / 上传）只在点击按钮时触发。登录态判据是 <code>/user/account</code> 的
+          <code>account.id</code> 非空（不是 <code>code</code>）。
+        </p>
+      </header>
+
+      <main>
+        <!-- 一、我的表情 / 一起听贴纸 -->
+        <section id="sec-mine" class="block">
+          <div class="block-head">
+            <h2>一、我的表情 / 一起听贴纸</h2>
+            <div class="head-actions">
+              <label class="inline-label" for="resource-type">resourceType</label>
+              <select id="resource-type" title="GET /social/emoji/groups?resourceType=...">
+                <option value="3" selected>3 · 一起听房间</option>
+                <option value="2">2 · 私信</option>
+              </select>
+              <button
+                id="mine-refresh-groups"
+                class="btn btn-sm"
+                type="button"
+                title="GET /social/emoji/groups?resourceType=3"
+              >
+                刷新分组
+              </button>
+            </div>
+          </div>
+          <p class="api-line">
+            <code>GET /social/emoji/groups?resourceType=3</code> → 分组列表（<code>data.emojiGroups</code>，也兼容
+            <code>data</code> 直接是数组）；点分组 → <code>GET /social/emoji/groups/detail/page?emojiGroupId=&amp;cursor=&amp;size=50</code>；
+            收藏 → <code>GET /social/emoji/collect?emojiId=&amp;emojiGroupId=</code>；删除 →
+            <code>GET /social/emoji/cancel?emojiIds=["…"]</code>。
+          </p>
+
+          <div id="mine-groups" class="chip-list" role="group" aria-label="表情分组"></div>
+
+          <div class="detail-head">
+            <div class="detail-title-row">
+              <h3 id="mine-group-title">请选择一个分组</h3>
+              <span id="mine-group-badges" class="badge-row"></span>
+              <span class="spacer"></span>
+              <span id="mine-quota" class="pill"></span>
+              <span id="mine-loaded" class="pill"></span>
+              <button
+                id="mine-refresh"
+                class="btn btn-sm"
+                type="button"
+                title="GET /social/emoji/groups/detail/page?emojiGroupId=&cursor=&size=50（刷新当前分组第一页）"
+              >
+                刷新当前分组
+              </button>
+            </div>
+            <p class="api-line api-line-dynamic">
+              <code id="mine-detail-api">GET /social/emoji/groups/detail/page?emojiGroupId=1&amp;cursor=&amp;size=50</code>
+            </p>
+          </div>
+
+          <div id="mine-grid" class="emoji-grid" aria-live="polite"></div>
+
+          <div id="mine-more-wrap" class="more-wrap">
+            <button id="mine-more" class="btn" type="button" hidden>加载更多</button>
+            <span id="mine-more-hint" class="hint"></span>
+            <span id="mine-more-error" class="inline-error" hidden></span>
+          </div>
+          <p class="hint">
+            说明：<code>size</code> 上限 50；只有 <code>page.more === true</code> 才显示「加载更多」，<code>cursor</code> 取自上一页
+            <code>page.cursor</code>，追加时按 <code>emojiId</code> 去重。<code>edit:true</code> 的自定义组可删除；
+            其它组可「收藏到我的表情」（加入组 1，切到「自定义表情」会重新拉取详情）。
+          </p>
+        </section>
+
+        <!-- 二、上传表情 -->
+        <section id="sec-upload" class="block">
+          <div class="block-head">
+            <h2>二、上传自定义表情</h2>
+          </div>
+          <p class="api-line">
+            <code>POST /social/emoji/upload?cookie=…&amp;timestamp=…</code>（<code>multipart/form-data</code>：文件字段
+            <code>imgFile</code> + <code>width</code> + <code>height</code>）→
+            <code>{toast, result, emojiMap:[{emojiId, picId}]}</code>（大整数是字符串）。
+            上游 <code>/api/social/emoji/upload</code> 只收 <code>imgs</code>；本仓库路由扩展了
+            <code>imgFile</code>：服务端先传 NOS 拿 picId，再调上游加入自定义表情。
+          </p>
+
+          <div class="upload-row">
+            <label class="file-label" for="upload-file">选择图片（仅 png / jpeg / gif）</label>
+            <input id="upload-file" type="file" accept="image/png,image/jpeg,image/gif" />
+            <button id="upload-btn" class="btn btn-primary" type="button" disabled>上传到自定义表情</button>
+          </div>
+
+          <div id="upload-preview-wrap" class="upload-preview-wrap" hidden>
+            <div id="upload-preview" class="upload-preview"></div>
+            <div id="upload-info" class="upload-info"></div>
+          </div>
+
+          <p id="upload-status" class="status-line" role="status" aria-live="polite"></p>
+          <div id="upload-result" class="upload-result" hidden></div>
+
+          <p class="hint">
+            流程：选图 → 用 <code>Image</code> 读出 <code>naturalWidth / naturalHeight</code> → 随
+            <code>FormData</code> 提交 → 成功后自动刷新「自定义表情」（组 1）第一页。不需要（也不应该）手填
+            <code>picId</code>。上传失败时状态区会显示可读原因（<code>fetch</code> 对 4xx/5xx 不抛异常，页面会读 body 的
+            <code>code/msg</code>），完整请求与响应见页面底部日志。
+          </p>
+        </section>
+
+        <!-- 三、评论大表情（只读浏览） -->
+        <section id="sec-comment" class="block">
+          <div class="block-head">
+            <h2>三、评论大表情（只读浏览）</h2>
+            <div class="head-actions">
+              <label class="inline-label" for="bff-scene">scene</label>
+              <select id="bff-scene" title="GET /social/emoji/bff/home/groups?scene=...">
+                <option value="comment" selected>comment（评论，实测 9 组）</option>
+                <option value="NOTE_COMMENT">NOTE_COMMENT（笔记评论，实测 12 组）</option>
+                <option value="">（空串，默认 comment）</option>
+              </select>
+              <button
+                id="bff-refresh"
+                class="btn btn-sm"
+                type="button"
+                title="GET /social/emoji/bff/home/detail?groupId=&type=0&scene="
+              >
+                刷新当前分组
+              </button>
+            </div>
+          </div>
+
+          <div class="subblock">
+            <h3>3.1 评论表情分组</h3>
+            <p class="api-line">
+              <code>GET /social/emoji/bff/home/groups?scene=comment</code> → <code>data.emojiGroups</code>；点分组 →
+              <code>GET /social/emoji/bff/home/detail?groupId=&amp;type=0&amp;scene=comment</code> →
+              <code>data.emojis</code>（<code>emojiImgUrl</code> 常为 <code>null</code>，用 <code>picIdStr</code> 按
+              picId→URL 算法拼图）。
+            </p>
+            <div id="bff-groups" class="chip-list" role="group" aria-label="评论表情分组"></div>
+            <div class="detail-head">
+              <div class="detail-title-row">
+                <h4 id="bff-group-title">请选择一个分组</h4>
+                <span id="bff-group-badges" class="badge-row"></span>
+                <span class="spacer"></span>
+                <span id="bff-loaded" class="pill"></span>
+              </div>
+              <p class="api-line api-line-dynamic">
+                <code id="bff-detail-api">GET /social/emoji/bff/home/detail?groupId=925002&amp;type=0&amp;scene=comment</code>
+              </p>
+              <p id="bff-vip-note" class="hint" hidden></p>
+            </div>
+            <div id="bff-grid" class="emoji-grid" aria-live="polite"></div>
+            <p class="hint">
+              注意：部分分组（<code>id=-1 / -2 / -3</code>，以及只在 <code>NOTE_COMMENT</code> 出现的分组）实测
+              <code>bff/home/detail</code> 返回 <code>data.emojis = []</code>，属于接口本身的数据，不是页面加载失败。
+            </p>
+          </div>
+
+          <div class="subblock">
+            <h3>3.2 表情字典 <code class="inline-code">[表情名]</code>（bff/home/all）</h3>
+            <p class="api-line">
+              <code>GET /social/emoji/bff/home/all</code> → <code>data.emojis</code>（实测 149 项；注意是
+              <code>data.emojis</code>，不是 <code>data</code> 直接为数组；<code>picId</code> 是精确字符串）。点击可复制
+              <code>[emojiName]</code>，用于文本表情写法。
+            </p>
+            <div class="row">
+              <button id="dict-load" class="btn btn-sm" type="button">加载 / 刷新表情字典（bff/home/all）</button>
+              <input id="dict-search" type="search" placeholder="搜索 emojiName（如：笑、吃瓜、EMO）" disabled />
+              <span id="dict-count" class="pill"></span>
+            </div>
+            <p id="dict-error" class="inline-error" hidden></p>
+            <div id="dict-grid" class="dict-grid"></div>
+          </div>
+
+          <div class="subblock">
+            <h3>3.3 官方评论区表情包（comment/expression/list）</h3>
+            <p class="api-line">
+              <code>GET /comment/expression/list?updateTime=0</code> → <code>data.expressions[]</code>（每组
+              <code>name</code> + <code>picIds[]</code>，另有 <code>artistId / enable / startUsingText</code> 等）。
+              注意：<code>enable</code> 实测全部为 <code>false</code>，<strong>不要拿它过滤</strong>；每张图用
+              <code>picIds</code> 按 picId→URL 算法拼。
+            </p>
+            <p class="hint" id="expr-meta"></p>
+            <p id="expr-error" class="inline-error" hidden></p>
+            <div id="expr-list" class="expr-list" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- 运行日志 -->
+        <section id="log" class="block log-block">
+          <div class="block-head">
+            <h2>运行日志</h2>
+            <div class="head-actions">
+              <span id="log-count" class="pill"></span>
+              <button id="log-clear" class="btn btn-sm btn-ghost" type="button">清空日志</button>
+            </div>
+          </div>
+          <p class="hint">
+            时间 + 动作 + 结果，方便不打开 DevTools 也能排查；请求日志里的 cookie 已打码为 <code>***</code>。收藏 / 删除 /
+            上传等写操作对应的接口与结果也会出现在这里。
+          </p>
+          <div id="log-list" class="log-list" role="log" aria-live="polite"></div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p>
+          自包含静态 demo（原生 ESM + 相对路径 import，无构建、无外部 CDN/字体/库）；将
+          <code>public/social_demo/</code> 整目录复制到任意同源静态位置即可使用。接口细节与「增删改」流程见
+          <code>README.md</code>。
+        </p>
+      </footer>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+    <noscript>
+      <p class="noscript">本页面需要启用 JavaScript（原生 ES Modules）才能调用接口与渲染表情。</p>
+    </noscript>
+    <script type="module" src="./js/app.mjs"></script>
+  </body>
+</html>
