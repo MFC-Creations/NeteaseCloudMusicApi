@@ -11,3 +11,10 @@ anonymous_token
 .env
 IFLOW.md
 precompiled
+
+# 一起听接口采集产物（本地产物，别提交）
+data/*.jsonl
+data/*.json
+
+# 云信 SDK 缓存（脚本自动下载）
+.cache/

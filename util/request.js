@@ -22,6 +22,7 @@ const { URLSearchParams, URL } = require('url')
 const { APP_CONF } = require('./config.json')
 const { loadNeapiKey } = require('./neapiKey')
 const { getToken } = require('./anticheat')
+const parseBigIntJson = require('./parseBigIntJson')
 const registerNeapikey = require('../module/register_neapikey')
 
 const xeapiPublicKeyPath = path.resolve(tmpPath, './xeapi_public_key')
@@ -463,6 +464,20 @@ const createRequest = async (uri, data, options) => {
       settings.timeout = options.timeout
     }
 
+    // JSON 直传：网易云小程序的 IM 接口（/api/im/service/*）要求
+    // application/json 请求体，和其它接口的表单编码不一样。
+    if (options.json) {
+      delete data.e_r
+      delete data.checkToken
+      settings.data = JSON.stringify(data)
+      headers['content-type'] = 'application/json;charset=UTF-8'
+    }
+
+    // 保留 15 位以上整数的精度：不让 axios 预先解析，交给 parseBigIntJson
+    if (options.preserveBigInt) {
+      settings.transformResponse = [(data) => data]
+    }
+
     // 使用返回值加密
     if (use_e_r || use_xeapi || use_neapi) {
       settings.encoding = null
@@ -504,6 +519,9 @@ const createRequest = async (uri, data, options) => {
       settings.proxy = false
     }
     // console.log(settings.headers);
+    // 记录上游往返时刻：客户端用它算「服务端进度是在往返途中采到的」，
+    // 比在浏览器里量 fetch 更准。
+    const sentAt = Date.now()
     axios(settings)
       .then(async (res) => {
         const body = res.data
@@ -577,20 +595,29 @@ const createRequest = async (uri, data, options) => {
               xeapiSessionId = res.headers['x-encr-ssid']
               xeapiSessionKey = res.headers['x-encr-sskey']
             }
-            answer.body = encrypt.xeapiResDecrypt(Buffer.from(body))
+            answer.body = encrypt.xeapiResDecrypt(
+              Buffer.from(body),
+              options.preserveBigInt,
+            )
           } else if (use_neapi) {
             answer.body = encrypt.neapiResDecrypt(
               Buffer.from(body).toString(),
               loadNeapiKey(),
+              options.preserveBigInt,
             )
           } else if (use_e_r) {
             answer.body = encrypt.eapiResDecrypt(
               body.toString('hex').toUpperCase(),
               headers['x-aeapi'],
+              options.preserveBigInt,
             )
           } else {
             answer.body =
-              typeof body === 'object' ? body : parse(body.toString())
+              typeof body === 'object'
+                ? body
+                : options.preserveBigInt
+                  ? parseBigIntJson(body.toString())
+                  : parse(body.toString())
           }
 
           if (answer.body.code) {
@@ -610,6 +637,8 @@ const createRequest = async (uri, data, options) => {
 
         answer.status =
           answer.status > 100 && answer.status < 600 ? answer.status : 400
+        answer.sentAt = sentAt
+        answer.recvAt = Date.now()
 
         if (answer.status === 200) {
           resolve(answer)

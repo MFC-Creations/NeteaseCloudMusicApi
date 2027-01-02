@@ -1,0 +1,153 @@
+{
+  "code": 200,
+  "data": {
+    "status": "RECONNECT_SUCCESS",
+    "multiLtRoomSnapshot": {
+      "roomId": "sample_room_0001",
+      "multiRoomInfoDTO": {
+        "bizRelatedId": "0",
+        "creatorId": 10000001,
+        "firstUserId": 10000001,
+        "roomId": "sample_room_0001",
+        "effectiveDurationMs": null,
+        "roomCreateTime": 1798726495250,
+        "chatRoomId": "17132000001",
+        "clientSign": null,
+        "clientVersion": null,
+        "roomType": "MULTI_MATCH_SONG",
+        "scene": null,
+        "alg": "<匹配房才有：匹配算法 JSON，含 available_rooms / matched_rooms / 打分字段>",
+        "roomBizType": 2,
+        "roomStatus": 1,
+        "relatedBizUserId": null,
+        "defaultArtistName": null,
+        "creatorQuitTime": null,
+        "multiRoomArtistInfo": null,
+        "roomClosed": false,
+        "roomEndOrpheus": "https://mp.music.163.com/6282047e083722f28246f0c9/result.html?roomId=sample_room_0001&nm_style=sbt&userSubjectId=168907980"
+      },
+      "multiLtRoomUserAgg": {
+        "onlineNums": 10,
+        "onlineUserInfos": [
+          {
+            "uid": 10000002,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众A"
+          },
+          {
+            "uid": 10000003,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众B"
+          },
+          {
+            "uid": 10000004,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众C"
+          },
+          {
+            "uid": 10000005,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众D"
+          },
+          {
+            "uid": 10000006,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众E"
+          },
+          {
+            "uid": 10000007,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "nickname": "听众F"
+          }
+        ],
+        "playingSongRcmd": {
+          "uid": 10000007,
+          "avatar": "https://example.invalid/avatar.jpg",
+          "nickname": "听众F"
+        },
+        "version": 766,
+        "currentSongBizId": 1440213583,
+        "nextSongBizId": 1440242221,
+        "nextText": "正在一起听 %s 推荐的歌",
+        "nextSongRcmd": {
+          "uid": 10000008,
+          "avatar": "https://example.invalid/avatar.jpg",
+          "nickname": "听众G"
+        },
+        "text": "正在一起听 %s 推荐的歌"
+      },
+      "roomPlaySongInfo": {
+        "startTime": 1798781722798,
+        "playedTime": 490285,
+        "songDuration": 695040,
+        "playSong": {
+          "songId": 3353550685,
+          "songBizId": 1440213583,
+          "alg": "",
+          "songRcmdUid": 10000007,
+          "rcmdType": 2,
+          "songRelationId": 10000009
+        },
+        "playingSongZanCnt": 10,
+        "waitSongCount": 23,
+        "nextSongs": [
+          {
+            "songId": 2164478974,
+            "songBizId": 1440242221,
+            "alg": "",
+            "songRcmdUid": 10000008,
+            "rcmdType": 2,
+            "songRelationId": 10000010
+          },
+          {
+            "songId": 1816920826,
+            "songBizId": 1439449127,
+            "alg": "",
+            "songRcmdUid": 10000007,
+            "rcmdType": 2,
+            "songRelationId": 10000009
+          },
+          {
+            "songId": 2121024533,
+            "songBizId": 1439412294,
+            "alg": "",
+            "songRcmdUid": 10000007,
+            "rcmdType": 2,
+            "songRelationId": 10000009
+          },
+          {
+            "songId": 2669910025,
+            "songBizId": 1439338370,
+            "alg": "",
+            "songRcmdUid": 10000006,
+            "rcmdType": 2,
+            "songRelationId": 10000011
+          }
+        ],
+        "version": 766,
+        "roomBizType": 2,
+        "firstNextSong": {
+          "songId": 2164478974,
+          "songBizId": 1440242221,
+          "alg": "",
+          "songRcmdUid": 10000008,
+          "rcmdType": 2,
+          "songRelationId": 10000010
+        }
+      },
+      "roomTagList": [
+        "电子"
+      ]
+    },
+    "nextAddSongDuration": 0,
+    "realOnlineTime": 750,
+    "leaveRoomTitle": null,
+    "multiRoomPermission": {
+      "addSong": true,
+      "switchSong": true,
+      "topSong": true,
+      "specialOperate": false
+    }
+  },
+  "message": ""
+}

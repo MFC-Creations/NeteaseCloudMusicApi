@@ -196,6 +196,7 @@ async function constructServer(moduleDefs) {
    * Serving static files
    */
   app.use(express.static(path.join(__dirname, 'public')))
+
   /**
    * CORS & Preflight request
    */
@@ -266,9 +267,13 @@ async function constructServer(moduleDefs) {
   app.use(
     cache(
       '2 minutes',
-      // checkToken 是一次性的，token 生成端点不能被响应缓存复用。
+      // checkToken 是一次性的，token 生成端点不能被响应缓存复用；
+      // IM 轮询 / 匹配事件是有状态的，也不能缓存。
       (req, res) =>
-        res.statusCode === 200 && !req.path.startsWith('/register/checktoken/'),
+        res.statusCode === 200 &&
+        !req.path.startsWith('/register/checktoken/') &&
+        !req.path.startsWith('/im/service/') &&
+        !req.path.startsWith('/listentogether/multi/match/poll'),
     ),
   )
 
@@ -372,6 +377,10 @@ async function constructServer(moduleDefs) {
             }
           }
         }
+
+        // 上游往返时序：前端据此算精确 RTT（见 util/listen-together/sync.mjs）
+        res.set('X-LT-Sent-At', String(moduleResponse.sentAt || Date.now()))
+        res.set('X-LT-Recv-At', String(moduleResponse.recvAt || Date.now()))
 
         const cookies = moduleResponse.cookie
         if (!query.noCookie) {

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <title>多人一起听 · 房间视图 — NeteaseCloudMusicApi</title>
+    <link rel="stylesheet" href="./css/tokens.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="site-header">
+        <h1>多人一起听 · 房间视图</h1>
+        <p class="sub">
+          三种用法：<b>离线样例</b>（默认，无需登录）· <b>我的房间</b>（登录后进房/匹配）·
+          <b>旁观</b>（只填 roomId 就能实时看别人的房间，全程不加入房间）。
+          所有数据进同一个「房间对象模型」，界面只读模型。
+        </p>
+      </header>
+
+      <section class="block head-block">
+        <div class="row">
+          <span class="badge" id="auth-badge">登录态：检查中</span>
+          <span class="badge" id="mode-badge">离线样例</span>
+          <span class="rid" id="room-id">（未选房间）</span>
+          <button data-action="join" data-write="1" data-observer-ok="1">加入这个房间</button>
+          <button data-action="exit" data-write="1">退出房间</button>
+        </div>
+        <p class="meta" id="room-meta"></p>
+        <p class="meta" id="sync-status"></p>
+      </section>
+
+      <section class="block">
+        <h3>操作</h3>
+        <div class="row">
+          <input type="text" id="cookie" placeholder="Cookie（可留空：服务端会用 NETEASE_COOKIE 兜底）" />
+          <button id="save-cookie">保存 cookie</button>
+        </div>
+        <div class="row">
+          <input type="text" id="observe-room" placeholder="旁观：roomId（复合串 hash_时间戳）" />
+          <input type="text" id="observe-chat" placeholder="chatRoomId（可选；没有则收不到 IM 帧）" />
+          <button data-action="observe">旁观这个房间</button>
+        </div>
+        <div class="row">
+          <span class="write-lock" id="write-lock">只读模式</span>
+          <label><input type="checkbox" id="write-toggle" /> 允许写操作（只对自己的房间生效）</label>
+          <button data-action="likeSong" data-write="1">点赞当前歌</button>
+        </div>
+        <div class="row">
+          <input type="text" id="create-song-id" placeholder="建房：初始歌曲 id" />
+          <select id="create-type">
+            <option value="1">私房</option>
+            <option value="2">公房</option>
+          </select>
+          <button data-action="createRoom" data-write="1">创建房间</button>
+        </div>
+        <div class="row">
+          <input type="text" id="song-id" placeholder="匹配用歌曲 id" />
+          <input type="text" id="match-seconds" placeholder="秒数" value="60" />
+          <button data-action="match" data-write="1">进匹配池收候选</button>
+          <button data-action="matchCancel" data-write="1">取消匹配</button>
+        </div>
+        <div class="row">
+          <button data-action="sample">离线样例（静态）</button>
+          <button data-action="simRoom" title="无需账号：模拟进度推进、自动切歌与 IM 帧，可完整体验点歌/聊天/表情/歌词">
+            离线活房间（免登录）
+          </button>
+          <button data-action="simDrift" title="离线活房间专用：把模拟服务端进度人为拨快 8 秒，验证硬 seek 对齐">模拟偏差+8s</button>
+          <button data-action="openPicker" data-write="1">推荐 / 选歌</button>
+          <button data-action="status">拉快照 status/get</button>
+          <button data-action="heartbeat">心跳</button>
+          <button data-action="queue">待播队列</button>
+          <button data-action="members">成员列表</button>
+          <button data-action="chat">聊天历史</button>
+          <button data-action="songMeta">歌曲信息</button>
+          <button data-action="im">连接 IM</button>
+          <button data-action="imDisconnect">断开 IM</button>
+          <button data-action="toggleTimer" id="toggle-timer">暂停定时同步</button>
+          <button id="export">导出 JSONL</button>
+          <button id="clear">清空</button>
+        </div>
+      </section>
+
+      <section class="block" id="invite-panel" hidden>
+        <h3>邀请你一起听</h3>
+        <p class="value" id="invite-title"></p>
+        <p class="meta" id="invite-meta"></p>
+        <div class="row">
+          <button data-action="inviteJoin" data-write="1" data-observer-ok="1">加入这个房间</button>
+          <span class="meta" id="invite-hint"></span>
+        </div>
+      </section>
+
+      <div class="grid">
+        <section class="block wide" id="player-panel">
+          <h3>本地播放 <span class="tag" id="im-status">IM idle</span></h3>
+          <div class="nowplaying">
+            <img class="cover big" id="song-cover" alt="" />
+            <div class="np-info">
+              <p class="value" id="player-song">（没有正在放的歌）</p>
+              <p class="meta" id="player-meta"></p>
+              <div class="row">
+                <button data-action="playToggle" id="play-toggle">播放</button>
+                <button data-action="forceSync" id="force-sync">强制同步</button>
+                <input type="range" id="volume" min="0" max="100" value="80" />
+              </div>
+              <div class="row local-seek-row">
+                <input type="range" id="seek-bar" min="0" max="1000" value="0" title="本地音频拖动跳转（跟随服务端）" />
+                <span class="meta" id="local-progress-text">--:-- / --:--</span>
+              </div>
+              <div class="row player-ops">
+                <button data-action="likeSong" data-write="1" title="operate=3 房间一起听点赞">👍 点赞</button>
+                <button data-action="heartSong" data-write="1" title="/song/like 写喜欢列表 + operate=5 房间广播">♥ 红心</button>
+                <button data-action="topCurrentSong" data-write="1" title="operate=2 顶服务端当前曲">↑ UP</button>
+                <button data-action="cutSong" data-write="1" title="operate=4 切掉服务端当前曲、播下一首">切歌</button>
+                <button data-action="openPicker" data-write="1">推荐歌曲</button>
+              </div>
+            </div>
+          </div>
+          <div class="lyric-box">
+            <p class="lyric-now" id="lyric-current">（歌词随当前曲自动加载）</p>
+            <ul class="lyric-list" id="lyric-list"></ul>
+          </div>
+        </section>
+
+        <section class="block wide">
+          <h3>房间进度（服务端）</h3>
+          <div class="nowplaying">
+            <div class="np-info">
+              <p class="value" id="song-title">—</p>
+              <p class="meta" id="song-artists"></p>
+              <div class="progress">
+                <div class="bar" id="song-progress"></div>
+              </div>
+              <p class="meta" id="song-progress-text"></p>
+              <p class="meta" id="song-meta"></p>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <h3>成员</h3>
+          <ul class="list" id="member-list"></ul>
+          <p class="meta" id="member-meta"></p>
+        </section>
+
+        <section class="block">
+          <h3>待播队列</h3>
+          <ul class="list" id="queue-list"></ul>
+          <p class="meta" id="queue-meta"></p>
+          <div class="row">
+            <button data-action="queueMore" id="queue-more" hidden>加载更多</button>
+            <button data-action="openPicker" data-write="1">推荐 / 选歌</button>
+          </div>
+          <div class="row">
+            <input type="text" id="add-song-id" placeholder="加歌：歌曲 id" />
+            <button data-action="addSong" data-write="1">加歌</button>
+          </div>
+        </section>
+
+        <section class="block">
+          <h3>已播列表</h3>
+          <ul class="list" id="played-list"></ul>
+          <p class="meta" id="played-meta"></p>
+          <div class="row">
+            <select id="played-sort" title="已播排序（服务端 sort 参数）">
+              <option value="1">按热度</option>
+              <option value="2">按时间</option>
+            </select>
+            <button data-action="played">刷新已播</button>
+          </div>
+        </section>
+
+        <section class="block wide">
+          <h3>聊天</h3>
+          <div class="pinned-bar" id="pinned-bar" hidden></div>
+          <div class="row">
+            <button data-action="chatOlder" id="chat-older" hidden>更早的消息</button>
+          </div>
+          <ul class="list chat" id="chat-list"></ul>
+          <p class="meta" id="chat-meta"></p>
+          <div class="row">
+            <input
+              type="text"
+              id="chat-text"
+              placeholder="要发的消息（写操作）；[表情名] 会自动渲染成行内小图"
+            />
+            <button data-action="chatSend" data-write="1">发言</button>
+            <button
+              data-action="toggleEmoji"
+              id="emoji-toggle"
+              aria-expanded="false"
+            >
+              表情 ▾
+            </button>
+          </div>
+          <div class="emoji-panel" id="emoji-panel" hidden>
+            <div class="row emoji-tabs" id="emoji-tabs"></div>
+            <p class="meta" id="emoji-hint"></p>
+            <div class="emoji-grid" id="emoji-grid"></div>
+            <div class="row">
+              <button data-action="emojiMore" id="emoji-more" hidden>
+                加载更多
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <h3>房间信息</h3>
+          <p class="meta">标签</p>
+          <p class="value" id="tag-list"></p>
+          <p class="meta" id="cooldown"></p>
+          <p class="meta">缺失字段：</p>
+          <p class="meta" id="missing"></p>
+          <p class="meta">冲突：</p>
+          <p class="meta" id="conflicts"></p>
+          <p class="meta">字段来源：</p>
+          <p class="meta" id="sources"></p>
+        </section>
+
+        <section class="block">
+          <h3>候选房号（匹配池）</h3>
+          <div class="match-banner" id="match-banner" hidden></div>
+          <ul class="list" id="candidate-list"></ul>
+        </section>
+      </div>
+
+      <section class="block">
+        <details>
+          <summary>调试：房间模型 / 变更日志 / 运行日志</summary>
+          <div class="grid">
+            <div>
+              <h3>房间模型</h3>
+              <pre class="code" id="model">{}</pre>
+            </div>
+            <div>
+              <h3>变更日志</h3>
+              <pre class="code" id="journal"></pre>
+              <h3>运行日志</h3>
+              <div class="log" id="log"></div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <footer class="site-footer">
+        <p>
+          接口说明见 <a href="/docs/home.md">接口文档</a> ·
+          房间类型与云信 IM 协议见 <a href="/docs/im-protocol.md">IM 协议</a> ·
+          表情的增删改 / 上传见 <a href="/social_demo/">社交表情 Demo</a> ·
+          设计说明见 <code>public/listen_together_multi/README.md</code>
+        </p>
+      </footer>
+    </div>
+
+    <!-- 成员推荐详情弹层（room/user/info） -->
+    <div class="modal-backdrop" id="member-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="成员推荐详情">
+        <div class="row modal-head">
+          <h3 id="member-modal-title">成员推荐详情</h3>
+          <button data-action="closeMemberCard" class="modal-close">关闭</button>
+        </div>
+        <div id="member-modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- 选歌 / 推荐置顶面板（cloudsearch / user/playlist / playlist/track/all / playlist/song/rcmd） -->
+    <div class="modal-backdrop" id="picker-modal" hidden>
+      <div class="modal-card picker-card" role="dialog" aria-modal="true" aria-label="推荐与选歌">
+        <div class="row modal-head">
+          <h3>推荐歌曲 / 选歌</h3>
+          <button data-action="closePicker" class="modal-close">关闭</button>
+        </div>
+        <div class="row picker-tabs">
+          <button data-picker-tab="search" class="picker-tab active">搜索</button>
+          <button data-picker-tab="rcmd" class="picker-tab">歌单推荐（置顶）</button>
+          <button data-picker-tab="playlists" class="picker-tab">我的歌单</button>
+        </div>
+        <p class="meta" id="picker-api-hint"></p>
+        <div class="row" id="picker-search-row">
+          <input type="text" id="picker-keyword" placeholder="搜索歌曲（走 /cloudsearch，带专辑封面）" />
+          <button id="picker-search-btn" type="button">搜索</button>
+        </div>
+        <div id="picker-body" class="picker-body"></div>
+        <div class="row picker-foot">
+          <span class="meta" id="picker-status"></span>
+          <button id="picker-more" type="button" hidden>加载更多</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/app.mjs"></script>
+  </body>
+</html>
