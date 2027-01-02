@@ -726,8 +726,9 @@ export function applyChatHistory(room, body, ctx = {}) {
     .map((record) => {
       const ext = parseJson(record.serverExt || record.ext) || {}
       const clientExt = parseJson(record.clientExt) || {}
-      // 正文优先用 `imChatRoomMsgBody.text`；`mainStateText` 会被占位符替换过，
-      // 只能当兜底。
+      // 正文优先用 `imChatRoomMsgBody.text`（公共客态文案）；
+      // `mainStateText` 是发送人主态文案，按 `mainStateUids` 命中选择（见
+      // resolveChatText），不是占位符替换。
       const chatBody =
         parseJson(record.imChatRoomMsgBody) ||
         parseJson(record.content) ||
@@ -741,17 +742,29 @@ export function applyChatHistory(room, body, ctx = {}) {
         seq: num(record.serverSeq),
         uid: idStr(record.sendUid || record.uid || record.userId),
         nickname: str(record.nickname),
-        type: num(record.msgType !== undefined ? record.msgType : ext.type),
+        // `type` 是 IM 帧类型（聊天帧恒为 0），`msgType` 才是官方消息类型
+        // （0=NORMAL / 1=INTERACT / 2=RCMDSONG / 3=GENERAL）
+        type: IM_TYPE.CHAT,
+        msgType: num(record.msgType !== undefined ? record.msgType : ext.type),
         interactType: num(record.interactType),
         text: str(
-          chatBody.text || record.mainStateText || record.text || ext.text,
+          chatBody.text ||
+            record.text ||
+            ext.text ||
+            record.mainStateText ||
+            chatBody.mainStateText,
         ),
+        mainStateText: str(record.mainStateText || chatBody.mainStateText),
+        mainStateUids: arr(record.mainStateUids || chatBody.mainStateUids).map(
+          idStr,
+        ),
+        msgRichText: chatBody.msgRichText || record.msgRichText || null,
         emoji: record.emoji || clientExt.emoji || ext.emoji || null,
         onlyCanSeeUserIds: arr(record.onlyCanSeeUserIds).map(idStr),
         ts: num(record.sendTime || record.createTime || record.ts),
       }
     })
-    .filter((message) => message.id || message.text)
+    .filter((message) => message.id || message.text || message.emoji)
 
   room.chat.messages = mergeChat(messages, room.chat.messages)
   room.chat.complete = true
@@ -761,14 +774,65 @@ export function applyChatHistory(room, body, ctx = {}) {
   return { changed, skipped: [] }
 }
 
-const chatKey = (message) =>
-  message.id || `${message.uid}:${message.ts}:${message.text}`
+/**
+ * 同一条消息可能从两条路来：IM 推送（带 idClient）和历史（msgId 常为 null）。
+ * 它们的 id 对不上，时间戳也会差几毫秒（服务端落库 vs 推送），所以去重要
+ * 同时看「id 相等」和「发送人 + 正文 + 表情 相同且时间相近」。
+ */
+const chatSignature = (message) => {
+  const emoji = message.emoji || {}
+  // 优先用 emojiId（数值稳定）；picId 可能一条是字符串、一条已被 JSON 舍入
+  const emojiKey =
+    emoji.emojiId || emoji.emojiName || emoji.emojiImgUrl || emoji.picId || ''
+  return `${message.uid || ''}|${message.text || ''}|${emojiKey}`
+}
+
+const sameChatMessage = (a, b) => {
+  if (a.id && b.id && a.id === b.id) return true
+  if (chatSignature(a) !== chatSignature(b)) return false
+  return Math.abs((a.ts || 0) - (b.ts || 0)) <= 2000
+}
+
+/**
+ * 选一条聊天消息的展示文案。
+ *
+ * 官方（原生 `zb0.n.j`）只看 `mainStateUids[0]`：等于当前 uid 就展示发送人主态
+ * `mainStateText`，否则展示公共客态 `text`。两条文案都是中文叙述句，不是占位符。
+ * 带 `%s` 占位符的是 `multiLtRoomUserAgg.text/nextText`（房间文案），与此无关。
+ *
+ * @param {object} message 模型里的聊天消息
+ * @param {string|number} [selfUid] 当前登录用户 uid
+ */
+export function resolveChatText(message, selfUid) {
+  if (!message) return ''
+  const first = arr(message.mainStateUids)[0]
+  if (
+    message.mainStateText &&
+    first !== undefined &&
+    String(first) === String(selfUid)
+  ) {
+    return message.mainStateText
+  }
+  return message.text || message.mainStateText || ''
+}
 
 const mergeChat = (incoming, current) => {
-  const map = new Map()
-  for (const message of current) map.set(chatKey(message), message)
-  for (const message of incoming) map.set(chatKey(message), message)
-  return [...map.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0))
+  const merged = [...current]
+  for (const message of incoming) {
+    const index = merged.findIndex((item) => sameChatMessage(item, message))
+    if (index >= 0) {
+      const previous = merged[index]
+      // 合并两条路的字段；id 优先保留已有的非空值
+      merged[index] = {
+        ...previous,
+        ...message,
+        id: previous.id || message.id || '',
+      }
+    } else {
+      merged.push(message)
+    }
+  }
+  return merged.sort((a, b) => (a.ts || 0) - (b.ts || 0))
 }
 
 /**
@@ -823,6 +887,17 @@ export function applyImMessage(room, message, ctx = {}) {
         msgType: num(payload.msgType),
         interactType: num(payload.interactType),
         text: str(message.text).trim() || str(chatBody.text),
+        mainStateText: str(
+          (payload.imChatRoomMsgBody &&
+            payload.imChatRoomMsgBody.mainStateText) ||
+            chatBody.mainStateText,
+        ),
+        mainStateUids: arr(
+          (payload.imChatRoomMsgBody &&
+            payload.imChatRoomMsgBody.mainStateUids) ||
+            chatBody.mainStateUids,
+        ).map(idStr),
+        msgRichText: chatBody.msgRichText || null,
         emoji: payload.emoji || clientExt.emoji || null,
         song: resource
           ? {
@@ -1131,7 +1206,6 @@ export function selectView(room, now = Date.now()) {
       songId: current ? current.songId : '',
       songBizId: current ? current.songBizId : '',
       title: play.songMeta ? play.songMeta.title : '',
-      coverUrl: play.songMeta ? play.songMeta.coverUrl : '',
       artists: play.songMeta ? play.songMeta.artists : [],
       coverUrl: play.songMeta ? play.songMeta.coverUrl : '',
       playedTime,

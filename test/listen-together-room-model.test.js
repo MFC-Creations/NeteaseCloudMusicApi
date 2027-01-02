@@ -962,6 +962,251 @@ describe('room model · 公房 IM 帧（真实）', () => {
   })
 })
 
+describe('room model · 聊天文案与表情（2027-01-02 实测形状）', () => {
+  it('stores both mainStateText and text, and picks by mainStateUids[0]', () => {
+    const room = model.createRoom()
+    model.applyChatHistory(room, {
+      code: 200,
+      data: {
+        records: [
+          {
+            msgId: 'm1',
+            sendUid: 10000005,
+            nickname: '听众D',
+            sendTime: 1798726620000,
+            msgType: 2,
+            interactType: 1,
+            imChatRoomMsgBody: {
+              text: '听众D推荐了歌曲：《晴天 - 周杰伦》',
+              mainStateText: '听众D推荐了歌曲：《晴天》',
+              mainStateUids: [10000005],
+              msgRichText: null,
+            },
+            emoji: null,
+            clientExt: JSON.stringify({ roomId: 'r_1' }),
+          },
+        ],
+      },
+    })
+    const message = room.chat.messages[0]
+    // `type` 是 IM 帧类型（聊天恒为 0），`msgType` 才是官方消息类型
+    assert.strictEqual(message.type, 0)
+    assert.strictEqual(message.msgType, 2)
+    assert.strictEqual(message.mainStateText, '听众D推荐了歌曲：《晴天》')
+    assert.deepStrictEqual(message.mainStateUids, ['10000005'])
+    assert.strictEqual(message.msgRichText, null)
+    // 主态 uid 命中当前用户 → 主态文案；否则用客态 text
+    assert.strictEqual(
+      model.resolveChatText(message, '10000005'),
+      '听众D推荐了歌曲：《晴天》',
+    )
+    assert.strictEqual(
+      model.resolveChatText(message, '12625392267'),
+      '听众D推荐了歌曲：《晴天 - 周杰伦》',
+    )
+    // 不传 uid 时退回客态文案
+    assert.strictEqual(
+      model.resolveChatText(message, ''),
+      '听众D推荐了歌曲：《晴天 - 周杰伦》',
+    )
+  })
+
+  it('keeps an emoji object exactly as sent (8 fields, picId string)', () => {
+    const emoji = {
+      emojiName: '',
+      emojiId: 10075538,
+      emojiGroupId: 1,
+      width: 600,
+      height: 600,
+      format: 'gif',
+      emojiImgUrl:
+        'http://p1.music.126.net/vfM-tcU3COICeLmh3QNHfw==/109951169419221000.gif',
+      picId: '109951169419221000',
+    }
+    const room = model.createRoom()
+    model.applyChatHistory(room, {
+      code: 200,
+      data: {
+        records: [
+          {
+            msgId: 'm2',
+            sendUid: 10000002,
+            nickname: '听众A',
+            sendTime: 1000,
+            msgType: 0,
+            interactType: 0,
+            imChatRoomMsgBody: { text: '（升级APP到最新版本即可查看该消息）' },
+            emoji,
+            clientExt: JSON.stringify({ emoji }),
+          },
+        ],
+      },
+    })
+    const message = room.chat.messages[0]
+    assert.deepStrictEqual(message.emoji, emoji)
+    assert.strictEqual(message.emoji.picId, '109951169419221000')
+  })
+
+  it('reads mainStateText from an IM interaction frame', () => {
+    const room = model.createRoom()
+    room.roomId = 'r_1'
+    model.applyImMessage(
+      room,
+      {
+        chatroomId: '17132000001',
+        from: '12300472150',
+        type: 'text',
+        text: ' ',
+        time: 1798782119988,
+        custom: JSON.stringify({
+          serverExt: {
+            bizType: 'listenTogether',
+            msgType: 2,
+            interactType: 1,
+            roomId: 'r_1',
+            nickname: 'Fhikari',
+            operateSendUid: 12300472150,
+            imChatRoomMsgBody: {
+              mainStateText: 'Fhikari推荐了歌曲：《天作之合》',
+              mainStateUids: [12300472150],
+              text: 'Fhikari推荐了歌曲：《天作之合 - PHONO RECORDS》',
+              msgRichText: null,
+            },
+          },
+          clientExt: {},
+        }),
+      },
+      { now: 1798782119988 },
+    )
+    const message = room.chat.messages[0]
+    assert.strictEqual(message.mainStateText, 'Fhikari推荐了歌曲：《天作之合》')
+    assert.strictEqual(
+      model.resolveChatText(message, '12300472150'),
+      'Fhikari推荐了歌曲：《天作之合》',
+    )
+  })
+
+  it('dedupes the same message arriving from IM and history', () => {
+    const room = model.createRoom()
+    room.roomId = 'r_1'
+    // IM：带 idClient，时间戳 ...134
+    model.applyImMessage(
+      room,
+      {
+        chatroomId: '17132000001',
+        idClient: '9ace0e91166f4aedb1753f51352d083d',
+        from: '12625392267',
+        time: 1798883187134,
+        type: 'text',
+        text: '去重测试',
+        custom: JSON.stringify({
+          serverExt: { nickname: 'XSlimeWazReal', roomId: 'r_1' },
+          clientExt: { roomId: 'r_1' },
+        }),
+      },
+      { now: 1798883187134 },
+    )
+    // 历史：msgId 为 null，时间戳 ...140（差 6ms）
+    model.applyChatHistory(room, {
+      code: 200,
+      data: {
+        records: [
+          {
+            msgId: null,
+            sendUid: 12625392267,
+            nickname: 'XSlimeWazReal',
+            sendTime: 1798883187140,
+            msgType: 0,
+            interactType: 0,
+            imChatRoomMsgBody: { text: '去重测试' },
+            emoji: null,
+            clientExt: JSON.stringify({ roomId: 'r_1' }),
+          },
+        ],
+      },
+    })
+    assert.strictEqual(room.chat.messages.length, 1)
+    assert.strictEqual(
+      room.chat.messages[0].id,
+      '9ace0e91166f4aedb1753f51352d083d',
+    )
+  })
+
+  it('keeps distinct messages with the same text sent >2s apart', () => {
+    const room = model.createRoom()
+    const records = [1798883000000, 1798883005000].map((sendTime, i) => ({
+      msgId: null,
+      sendUid: 12625392267,
+      nickname: 'XSlimeWazReal',
+      sendTime,
+      msgType: 0,
+      interactType: 0,
+      imChatRoomMsgBody: { text: '哈哈' },
+      emoji: null,
+      clientExt: JSON.stringify({ roomId: 'r_1' }),
+    }))
+    model.applyChatHistory(room, { code: 200, data: { records } })
+    assert.strictEqual(room.chat.messages.length, 2)
+  })
+
+  it('dedupes a sticker whose picId is a number in history and a string in IM', () => {
+    const room = model.createRoom()
+    room.roomId = 'r_1'
+    model.applyImMessage(
+      room,
+      {
+        chatroomId: '17132000001',
+        idClient: 'im-sticker-1',
+        from: '10000002',
+        time: 1798884000000,
+        type: 'text',
+        text: '（升级App到最新版本即可查看该消息）',
+        custom: JSON.stringify({
+          serverExt: {
+            nickname: '听众A',
+            roomId: 'r_1',
+            emoji: {
+              emojiName: '',
+              emojiId: 10075538,
+              emojiGroupId: 1,
+              format: 'gif',
+              picId: '109951169419221000',
+            },
+          },
+          clientExt: { roomId: 'r_1' },
+        }),
+      },
+      { now: 1798884000000 },
+    )
+    model.applyChatHistory(room, {
+      code: 200,
+      data: {
+        records: [
+          {
+            msgId: null,
+            sendUid: 10000002,
+            nickname: '听众A',
+            sendTime: 1798884000008,
+            msgType: 0,
+            interactType: 0,
+            imChatRoomMsgBody: { text: '（升级App到最新版本即可查看该消息）' },
+            emoji: {
+              emojiName: '',
+              emojiId: 10075538,
+              emojiGroupId: 1,
+              format: 'gif',
+              picId: 109951169419221000,
+            },
+            clientExt: JSON.stringify({ roomId: 'r_1' }),
+          },
+        ],
+      },
+    })
+    assert.strictEqual(room.chat.messages.length, 1)
+    assert.strictEqual(room.chat.messages[0].emoji.emojiId, 10075538)
+  })
+})
+
 describe('room model · 旁观模式', () => {
   const landingBody = {
     code: 200,

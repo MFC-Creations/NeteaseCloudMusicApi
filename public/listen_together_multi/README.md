@@ -630,6 +630,57 @@ IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
 
 音频直链走 `/song/url/v1?id=&level=`（xeapi 通道，需要登录态；CDN 给的是 http，播放器里统一升成 https 避免混合内容）。
 
+## 5.16 聊天表情：显示、发送与增删改（2027-01-02）
+
+> 接口字段与实测形状见 `public/docs/home.md` §12.7；增删改 / 上传的独立页面见 `public/social_demo/`。
+
+**数据来源（多人房）**：`/social/emoji/groups?resourceType=3`（实测 1 自定义 / 4001 多多西西 / 3001 一起听）
+→ `/social/emoji/groups/detail/page`（`cursor` 分页，`size≤50`）。
+**不要用** `/listentogether/emoticon/get`：那是双人房 `FRIEND` / `MATCH_SONG` 的场景表情
+（默认 `scenes=["FRIEND","MATCH_SONG"]`，传 `chat` 等会返回空数组）。
+
+**显示**
+
+- 贴纸消息：历史 / IM 的 `emoji`（或 `clientExt.emoji`）有 8 个字段；优先用 `emojiImgUrl` 出大图，
+  没有再用 `picIdStr` 换算。**不要用数字 `picId`**：18 位会被 `JSON.parse` 舍入成相邻 id——
+  那还是真实存在的另一张图，不报错，更隐蔽。正文是降级文案时不要重复显示。
+- 文字表情：正文里的 `[表情名]` 用字典替换成行内小图。字典 = 本地静态表
+  （`emoji-text.mjs`：APK sourcemap 的 60 个小黄脸 + 23 个多多西西）+ `/social/emoji/bff/home/all`
+  （149 个评论大表情，只给 picId）；同名时保留静态表。
+- 互动消息：`mainStateUids[0]` 等于当前 uid 用 `mainStateText`，否则用 `text`（`resolveChatText`）；
+  **不要**因为 `msgRichText` 为空就丢弃消息（实测 42 条历史里全为 null）。
+- 同一条消息会同时从 IM 和历史来：id 对不上、时间戳差几毫秒。模型 `mergeChat` 按
+  「id 相等 或 发送人 + 正文 + 表情相同且时间差 ≤ 2s」合并（否则自己的消息会显示两遍）。
+
+**发送**
+
+- 贴纸：`chat/send`，`msgType: 0`，`text: "[emojiName]"`（自定义组 1 或 `emojiName` 为空 → 降级文案），
+  `emoji` 放 8 字段对象；浏览器 GET 传 `JSON.stringify(emoji)`，服务端 `parse` 回对象写进
+  `clientExt.emoji`。官方多人房还会带 `ignoreUserIds: [当前 uid]`。
+- 文字表情：点选只把 `[名称]` 插进输入框，发送走普通文本，**不带** `clientExt.emoji`。
+- 双人房场景表情不是这个形态：`POST /listentogether/emoticon/report {roomId, emoticonType}`；
+  `give_pls` 走 `/listentogether/ask/for/vip {roomId, type}`。
+- 发送后消息异步落库：立即拉一次历史 + 900ms 后再拉一次（IM 也会推）；模型合并去重。
+
+**增删改 / 上传（另开页面）**
+
+- 收藏：`social/emoji/collect {emojiId, emojiGroupId}`（都传字符串）；
+  取消：`social/emoji/cancel {emojiIds: "[\"<emojiId>\"]"}`（元素是 `emojiId`，不是 `picId`）。
+- 上传：上游只收 `imgs`（`[{picId,width,height,format}]`），图片二进制先走 NOS。
+  本仓库路由支持 `POST /social/emoji/upload` multipart `imgFile`：服务端 `/api/nos/token/alloc`
+  （bucket `yyimgs`）+ `nosup-hz1.127.net` 上传拿到 `picId`（= `docId`）再调上游；
+  也支持 `imgs` 透传。实测 `docId` 即 `picId`，换算出的 URL 与 NOS `objectKey` 前缀一致。
+- 完整交互与示例见 `public/social_demo/`。
+
+**文件**
+
+- `js/emoji.mjs`：`md5` / `picIdToUrl` / 归一化 / `[名]` 行内替换 / `toSendEmoji`（8 字段 + 正文规则）。
+- `js/pic-id.mjs`：纯 JS MD5 + `picIdToUrl`（magic XOR → MD5 → base64 → `<hash>/<id>.<ext>`；
+  官方表情链路不拼 `?param=`，缩略图用 `?param=100y100`）。
+- `js/emoji-text.mjs`：静态文字表情表 → picId。
+- `samples/listen-together-chat-sample.json`：离线聊天样例（文本 / 行内文字表情 / 一起听贴纸 /
+  自定义表情降级文案 / 推荐与点赞互动）。
+
 ## 6. 目录结构与运行方式
 
 | 文件 | 职责 |
@@ -642,7 +693,12 @@ IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
 | `public/listen_together_multi/js/player.mjs` | 本地播放器：本地列表、下一首预测与重建、硬 seek 对齐 |
 | `public/listen_together_multi/js/api.mjs` | 本仓库路由的薄封装：GET + 自动 `timestamp` + 可选 cookie |
 | `public/listen_together_multi/js/im.mjs` | 云信 NIM 聊天室连接（CDN SDK + generation 失效旧回调） |
+| `public/listen_together_multi/js/emoji.mjs` | 表情纯函数：picId→URL、归一化、`[名]` 行内替换、贴纸发送体 |
+| `public/listen_together_multi/js/pic-id.mjs` | 纯 JS MD5 + picId → CDN URL |
+| `public/listen_together_multi/js/emoji-text.mjs` | 静态文字表情表（小黄脸 60 + 多多西西 23） |
 | `public/listen_together_multi/js/app.mjs` | 页面逻辑：按钮 → api → `store.apply` → 渲染 |
+| `public/listen_together_multi/samples/listen-together-chat-sample.json` | 离线聊天样例（含表情消息） |
+| `public/social_demo/` | 社交表情管理页：分组 / 分页 / 收藏 / 删除 / 上传 / 评论大表情 |
 
 ```bash
 node app.js
@@ -691,8 +747,8 @@ const model = await import('@mf-creations/neteasecloudmusicapi/public/listen_tog
 **C. 想要对齐算法**——`js/sync.mjs`（纯函数）：
 `computeServerNow` / `needHardSeek` / `predictNext`。
 
-> **建议直接复制，不要依赖包路径**：`public/listen_together_multi/js/` 下就这 4 个模型文件
-> （room-model / room-store / sync / api），彼此用**相对路径**引用，整个目录自包含。
+> **建议直接复制，不要依赖包路径**：`public/listen_together_multi/js/` 下就这几个文件
+> （room-model / room-store / sync / api + 表情 emoji / pic-id / emoji-text），彼此用**相对路径**引用，整个目录自包含。
 > 复制到你项目里改改就能用——实测独立开发者就是这么干的（他们把模型层抄了一份改，
 > 而不是 import 包里的深层路径）；用 `@yao-pkg/pkg` 打二进制时尤其如此：
 > pkg 对 ESM 支持有限，依赖 `node_modules` 深层路径也不现实。
@@ -741,7 +797,7 @@ const view = selectView(room)
 - `roomType` 区分不了房型（好友私房/公房/匹配房都是 `MULTI_MATCH_SONG`）；
 - `status/get` 是**唯一**成员限定的接口，其余读取接口旁观也能用；
 - 匿名（无 `MUSIC_U`）时**只有 `landing/info` 能用**，其余 301；
-- `inviterUid` **要填有效 uid**（填 0 会 `MULTI_ACK_MATCH_INVALID`）；
+- `inviterUid` 看场景：分享/历史房间的 ack 要有效 uid；**匹配房官方固定传 `0`**（不 @ 任何人，传真实 uid 会生成「来啦！ @ 邀请人」，而匹配房 creator 可能是官方号）；`landing/info` 传 `0` 时 `inviter` 为 `null`。demo 依次尝试 `0` → 房主 → 成员；
 - 匹配事件的载荷藏在 `/api/im/service/polling/msg` 的 `msgList` 里（按 `topic` 过滤）；
 - 成员名单要靠 `/room/user/list` 才全（快照与 IM 都只给子集）；
 - >15 位的 ID 会被 `JSON.parse` 舍入（模型侧已按字符串处理）；
@@ -752,11 +808,12 @@ const view = selectView(room)
 
 | 功能 | 社交强度 | 备注 |
 |---|---|---|
-| 表情/贴纸面板 | 高 | 依赖 `/social/emoji/*` 系列接口，本仓库没移植 |
 | @ 提及、消息右键菜单、草稿 | 中 | 纯前端 + 聊天接口 |
 | 邀请成员面板 | 中 | `/multi/invite` + `mutual/follows` 已有接口 |
 | 分享落地页做成独立页面 | 低 | 现在是 `?invite=<roomId>&inviterUid=…` 的落地卡片 |
 | 扫码登录 | 低 | 仓库有 `/login/qr/*` |
+
+> **已补**（2027-01-02）：表情/贴纸面板与社交表情接口——一起听 demo 的显示/发送见 §5.16，增删改 / 上传见 `public/social_demo/`。
 
 ### 7.7 自己写播放器时，照抄这几段
 

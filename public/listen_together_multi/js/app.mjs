@@ -12,6 +12,15 @@ import { createStore } from './room-store.mjs'
 import * as api from './api.mjs'
 import { createImConnection } from './im.mjs'
 import { createPlayer } from './player.mjs'
+import { resolveChatText } from './room-model.mjs'
+import {
+  buildEmojiMap,
+  emojiImageUrl,
+  formatEmojiText,
+  normalizeEmoji,
+  toSendEmoji,
+} from './emoji.mjs'
+import { DOUDUO_EMOJI_IDS, EMOJI_EMOJI_IDS } from './emoji-text.mjs'
 
 const store = createStore()
 
@@ -32,6 +41,26 @@ const state = {
   // 写操作分层：默认只读。开启后才对「自己的房间」做写操作；
   // 旁观模式一律禁止写（不该改动别人的房间）。
   writeEnabled: localStorage.getItem('lt_write') === '1',
+  // 表情：文字表情（APK 静态表）+ 贴纸分组（social/emoji/groups?resourceType=3）
+  emoji: {
+    open: false,
+    map: new Map(), // 名称 → 表情对象（`[名]` 行内渲染用）
+    texts: [], // 文字表情（小黄脸 + 多多西西）
+    groups: [],
+    groupsLoaded: false,
+    groupsRequest: false,
+    groupsError: '',
+    activeTab: 'text', // 'text' | 'group:<emojiGroupId>'
+    items: [],
+    cursor: '',
+    more: false,
+    loading: false,
+    error: '',
+    count: null,
+    token: 0,
+    dictionaryLoaded: false,
+    dictionaryError: '',
+  },
 }
 
 const im = createImConnection({
@@ -106,8 +135,10 @@ async function withEpoch(fn) {
 async function detectAuth() {
   try {
     const body = await api.userAccount()
-    const account = body?.account || {}
-    const uid = account.id || body?.profile?.userId || ''
+    // `/user/account` 实测 `account` / `profile` 在顶层，也兼容 data 包裹
+    const account = body?.account || body?.data?.account || {}
+    const profile = body?.profile || body?.data?.profile || {}
+    const uid = account.id || profile.userId || ''
     state.auth = {
       loggedIn: Boolean(uid),
       anonymous: Boolean(account.anonymousUser),
@@ -142,6 +173,11 @@ async function restoreSession() {
     render()
     // 房间里有聊天室号 → 直接连上 IM（不用等用户点按钮）
     if (state.chatRoomId) connectIm().catch(() => {})
+    // 成员全量来自 room/user/list、聊天历史来自 msg/history：进房各拉一次
+    await Promise.all([
+      syncMembers().catch(() => {}),
+      syncChat().catch(() => {}),
+    ])
     return true
   } catch (error) {
     log('恢复会话失败：' + error.message, 'err')
@@ -217,9 +253,10 @@ async function syncMembers() {
 async function syncChat() {
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await withEpoch(() =>
-    api.msgHistory(roomId, { direction: 0, size: 50 }),
-  )
+  const options = { direction: 0, size: 50 }
+  // 特殊房走 /multi/special/msg/history
+  if (store.room.specialOperate) options.specialOperate = true
+  const body = await withEpoch(() => api.msgHistory(roomId, options))
   if (!body) return
   capture('chat', { roomId }, body)
   store.apply('chat', body, { now: Date.now(), source: 'match/msg/history' })
@@ -281,9 +318,12 @@ async function observe(roomId, chatRoomId) {
 
 /** 离线样例：归档里的脱敏响应 + IM 帧。 */
 async function loadSample() {
-  const [snapshot, frames] = await Promise.all([
+  const [snapshot, frames, chat] = await Promise.all([
     fetch('./samples/listen-together-status-snapshot.json').then((r) => r.json()),
     fetch('./samples/listen-together-im-frames.json').then((r) => r.json()),
+    fetch('./samples/listen-together-chat-sample.json')
+      .then((r) => r.json())
+      .catch(() => null),
   ])
   store.reset()
   state.mode = 'sample'
@@ -296,6 +336,9 @@ async function loadSample() {
   })
   for (const frame of frames.frames || []) {
     store.apply('im', frame.msg || frame, { now: Date.now(), source: 'sample' })
+  }
+  if (chat) {
+    store.apply('chat', chat, { now: Date.now(), source: 'sample' })
   }
   log('已加载离线样例（脱敏，无需登录）')
 }
@@ -372,9 +415,10 @@ function startTimer() {
 async function runScheduled() {
   try {
     if (state.mode === 'member') {
-      // 自己的房间：心跳保活 + 队列
+      // 自己的房间：心跳保活 + 队列 + 聊天兜底（IM 不通时也能看到新消息）
       await syncHeartbeat()
       await syncQueue()
+      await syncChat()
     } else if (state.mode === 'observer') {
       // 旁观：只读刷新，不发心跳（心跳是给「我在房里」用的）
       await syncQueue()
@@ -403,6 +447,318 @@ async function runAction(name, handler) {
     render()
   } catch (error) {
     log(`${name} 失败：${error.message}`, 'err')
+  }
+}
+
+// ── 表情（文字表情 + 贴纸）──────────────────────────────────
+//
+// 多人房（MULTI_MATCH_SONG）聊天面板的贴纸来自 `social/emoji/groups?resourceType=3`
+// + `social/emoji/groups/detail/page`，发送走 `chat/send` + `clientExt.emoji`；
+// 文字表情是本地静态表，点选只把 `[名称]` 插进输入框，发普通文本。
+// 收消息时：`record.emoji` / `clientExt.emoji` 直接渲染大图；正文里的
+// `[表情名]` 用字典（静态表 + bff/home/all）替换成行内小图。
+
+/** 小黄脸 + 多多西西：APK sourcemap 的静态文字表情表，转成 CDN 图片。 */
+function buildTextEmojis() {
+  const list = []
+  const seen = new Set()
+  for (const entry of [...EMOJI_EMOJI_IDS, ...DOUDUO_EMOJI_IDS]) {
+    if (!entry || !entry.name || !entry.id) continue
+    const emoji = normalizeEmoji({
+      emojiName: entry.name,
+      picIdStr: entry.id,
+      format: 'jpg',
+    })
+    if (!emoji || seen.has(emoji.emojiName)) continue
+    seen.add(emoji.emojiName)
+    list.push(emoji)
+  }
+  return list
+}
+
+/** 当前选中的贴纸分组 id（文字表情 tab 返回空串）。 */
+const activeEmojiGroupId = () => {
+  const tab = state.emoji.activeTab || ''
+  return tab.startsWith('group:') ? tab.slice('group:'.length) : ''
+}
+
+/** 把「未登录」这类业务码翻译成人话（离线样例/未登录时接口返回 301）。 */
+const describeError = (error) => {
+  const code = error && error.body && error.body.code
+  if (code === 301 || code === 403) return '需要登录'
+  return (error && error.message) || '未知错误'
+}
+
+/** 初始化表情：静态文字表情立即可用，字典与贴纸分组异步补。 */
+function initEmoji() {
+  const emoji = state.emoji
+  emoji.texts = buildTextEmojis()
+  emoji.map = buildEmojiMap(emoji.texts)
+  emoji.items = emoji.texts
+  emoji.activeTab = 'text'
+  renderEmojiPanel()
+  loadEmojiDictionary()
+  ensureStickerGroups()
+}
+
+/** 拉 `bff/home/all`：只给 picId（服务端已按字符串透传），用来补全 `[名]` 行内映射。 */
+async function loadEmojiDictionary() {
+  const emoji = state.emoji
+  try {
+    const body = await api.socialEmojiHomeAll()
+    const list =
+      body?.data?.emojis || (Array.isArray(body?.data) ? body.data : [])
+    for (const item of list) {
+      const normalized = normalizeEmoji(item)
+      if (!normalized || !normalized.emojiName) continue
+      // 同名时保留静态文字表情（点选插入的就是这些名字）
+      if (!emoji.map.has(normalized.emojiName)) {
+        emoji.map.set(normalized.emojiName, normalized)
+      }
+    }
+    emoji.dictionaryLoaded = true
+    render()
+  } catch (error) {
+    emoji.dictionaryError = describeError(error)
+    log(
+      '表情字典（bff/home/all）加载失败：' +
+        emoji.dictionaryError +
+        '；行内表情先只用本地静态表',
+    )
+    renderEmojiPanel()
+  }
+}
+
+/** 拉贴纸分组（resourceType=3，一起听房间）。 */
+async function ensureStickerGroups() {
+  const emoji = state.emoji
+  if (emoji.groupsLoaded || emoji.groupsRequest) return
+  emoji.groupsRequest = true
+  emoji.groupsError = ''
+  renderEmojiPanel()
+  try {
+    const body = await api.socialEmojiGroups(3)
+    const list =
+      body?.data?.emojiGroups || (Array.isArray(body?.data) ? body.data : [])
+    emoji.groups = list.map((group) => ({
+      ...group,
+      id: String(group.id),
+      name: String(group.name || `分组 ${group.id}`),
+    }))
+    emoji.groupsLoaded = true
+  } catch (error) {
+    emoji.groupsError = describeError(error)
+  }
+  emoji.groupsRequest = false
+  renderEmojiPanel()
+}
+
+/** 切换表情 tab：文字表情走静态表，贴纸分组按页拉。 */
+function selectEmojiTab(tab) {
+  const emoji = state.emoji
+  emoji.token += 1
+  emoji.error = ''
+  emoji.loading = false
+  emoji.cursor = ''
+  emoji.more = false
+  emoji.count = null
+  if (!tab || tab === 'text') {
+    emoji.activeTab = 'text'
+    emoji.items = emoji.texts
+    renderEmojiPanel()
+    return
+  }
+  const groupId = String(tab).replace(/^group:/, '')
+  emoji.activeTab = `group:${groupId}`
+  emoji.items = []
+  loadStickerGroupPage(groupId, false)
+}
+
+/** 拉某个贴纸分组的一页（size 上限 50；cursor 来自上一页 `page.cursor`）。 */
+async function loadStickerGroupPage(groupId, append) {
+  const emoji = state.emoji
+  if (append && emoji.loading) return
+  emoji.loading = true
+  emoji.error = ''
+  emoji.token += 1
+  const token = emoji.token
+  renderEmojiPanel()
+  try {
+    const body = await api.socialEmojiGroupPage(
+      groupId,
+      append ? emoji.cursor : '',
+      50,
+    )
+    if (token !== emoji.token) return
+    const data = body?.data || {}
+    const page = data.page || {}
+    const items = (data.emojis || []).map(normalizeEmoji).filter(Boolean)
+    if (append) {
+      const seen = new Set(
+        emoji.items.map((item) => `${item.emojiId}:${item.picId}`),
+      )
+      emoji.items = [
+        ...emoji.items,
+        ...items.filter((item) => !seen.has(`${item.emojiId}:${item.picId}`)),
+      ]
+    } else {
+      emoji.items = items
+    }
+    emoji.cursor = String(page.cursor || '')
+    emoji.more = Boolean(page.more)
+    emoji.count = data.emojiCount || null
+  } catch (error) {
+    if (token === emoji.token) emoji.error = error.message
+  }
+  if (token === emoji.token) {
+    emoji.loading = false
+    renderEmojiPanel()
+  }
+}
+
+/** 点文字表情：只把 `[名称]` 插入输入框（发送走普通文本）。 */
+function appendTextEmoji(name) {
+  const input = $('chat-text')
+  if (!input || !name) return
+  input.value = `${input.value || ''}[${name}]`
+  input.focus()
+  log(`插入文字表情 [${name}]：发送走普通文本（正文含 [名称]）`)
+}
+
+/** 点贴纸：直接发送（chat/send + clientExt.emoji）。 */
+async function sendSticker(item) {
+  if (!canWrite()) return
+  const roomId = store.room.roomId
+  const chatRoomId = store.room.chatRoomId
+  if (!roomId || !chatRoomId) {
+    log('发贴纸需要：房间、聊天室号', 'err')
+    return
+  }
+  const payload = toSendEmoji(item)
+  if (!payload) {
+    log('这个表情没有可用的图片地址，发不出去', 'err')
+    return
+  }
+  const params = {
+    roomId,
+    chatRoomId,
+    text: payload.text,
+    // 浏览器 GET 只能传字符串；服务端会 JSON.parse 回对象再写进 clientExt.emoji
+    emoji: JSON.stringify(payload.emoji),
+  }
+  if (state.auth.loggedIn && state.auth.uid) {
+    // 官方多人房 clientExt 带 ignoreUserIds:[当前用户]
+    params.ignoreUserIds = JSON.stringify([state.auth.uid])
+  }
+  try {
+    const body = await api.chatSend(params)
+    capture(
+      'chatSend',
+      { roomId, emoji: payload.emoji.emojiName || '自定义表情' },
+      body,
+    )
+    log(
+      `已发送贴纸：${payload.emoji.emojiName || '自定义表情'}（正文 ${payload.text}）`,
+    )
+    await syncChat()
+    // 消息异步落库：稍后再拉一次（IM 也会推）
+    setTimeout(() => syncChat().catch(() => {}), 900)
+  } catch (error) {
+    log('贴纸发送失败：' + error.message, 'err')
+  }
+}
+
+/** 渲染表情面板（tab + 网格 + 加载更多）。 */
+function renderEmojiPanel() {
+  const emoji = state.emoji
+  const panel = $('emoji-panel')
+  const toggle = $('emoji-toggle')
+  if (toggle) {
+    toggle.textContent = emoji.open ? '收起表情 ▴' : '表情 ▾'
+    toggle.setAttribute('aria-expanded', emoji.open ? 'true' : 'false')
+  }
+  if (!panel) return
+  panel.hidden = !emoji.open
+  if (!emoji.open) return
+
+  const tabs = $('emoji-tabs')
+  if (tabs) {
+    const buttons = [
+      `<button type="button" class="emoji-tab${
+        emoji.activeTab === 'text' ? ' active' : ''
+      }" data-emoji-tab="text">文字表情</button>`,
+      ...emoji.groups.map(
+        (group) =>
+          `<button type="button" class="emoji-tab${
+            emoji.activeTab === `group:${group.id}` ? ' active' : ''
+          }" data-emoji-tab="group:${escapeHtml(group.id)}">${escapeHtml(
+            group.name,
+          )}</button>`,
+      ),
+    ]
+    tabs.innerHTML = buttons.join('')
+  }
+
+  const groupId = activeEmojiGroupId()
+  const hint = $('emoji-hint')
+  if (hint) {
+    if (groupId) {
+      hint.textContent = `点贴纸直接发送（chat/send + clientExt.emoji）${
+        emoji.count
+          ? ` · 可用 ${emoji.count.availableNum ?? 0}/${emoji.count.totalLimitNum ?? 0}`
+          : ''
+      }`
+    } else if (emoji.groupsError) {
+      // 离线样例/未登录时贴纸分组拿不到，说清楚原因而不是只显示文字表情
+      hint.textContent = `贴纸分组加载失败（${emoji.groupsError}）`
+    } else {
+      hint.textContent =
+        '点文字表情插入输入框：发普通文本（正文含 [名称]，不带 clientExt.emoji）'
+    }
+  }
+
+  const grid = $('emoji-grid')
+  if (grid) {
+    if (emoji.loading && !emoji.items.length) {
+      grid.innerHTML = '<p class="emoji-empty">正在加载…</p>'
+    } else if (emoji.error) {
+      grid.innerHTML = `<p class="emoji-empty err">加载失败：${escapeHtml(emoji.error)}</p>`
+    } else if (emoji.groupsError && groupId) {
+      grid.innerHTML = `<p class="emoji-empty err">分组加载失败：${escapeHtml(emoji.groupsError)}</p>`
+    } else if (!emoji.items.length) {
+      grid.innerHTML = `<p class="emoji-empty">${
+        groupId ? '这个分组还没有表情' : '没有文字表情'
+      }</p>`
+    } else if (groupId) {
+      grid.innerHTML = emoji.items
+        .map(
+          (item, index) =>
+            `<button type="button" class="emoji-cell" data-emoji-sticker="${index}" title="${escapeHtml(
+              item.emojiName || '自定义表情',
+            )}"><img src="${escapeHtml(item.emojiImgUrl)}" alt="${escapeHtml(
+              item.emojiName || '表情',
+            )}" loading="lazy" /></button>`,
+        )
+        .join('')
+    } else {
+      grid.innerHTML = emoji.items
+        .map(
+          (item) =>
+            `<button type="button" class="emoji-cell is-text" data-emoji-text="${escapeHtml(
+              item.emojiName,
+            )}" title="[${escapeHtml(item.emojiName)}]"><img src="${escapeHtml(
+              item.emojiImgUrl,
+            )}" alt="${escapeHtml(item.emojiName)}" loading="lazy" /></button>`,
+        )
+        .join('')
+    }
+  }
+
+  const more = $('emoji-more')
+  if (more) {
+    more.hidden = !(groupId && emoji.more)
+    more.disabled = emoji.loading
+    more.textContent = emoji.loading ? '加载中…' : '加载更多'
   }
 }
 
@@ -538,7 +894,10 @@ function renderRoom() {
   $('chat-list').innerHTML = view.chat.length
     ? view.chat
         .map((message) => {
-          const kind = message.interactType
+          const isInteraction = Boolean(message.interactType)
+          const text = resolveChatText(message, state.auth.uid)
+          const stickerUrl = message.emoji ? emojiImageUrl(message.emoji) : ''
+          const kind = isInteraction
             ? 'interaction'
             : message.emoji
               ? 'emoji'
@@ -546,9 +905,22 @@ function renderRoom() {
           const extra = message.song
             ? `《${escapeHtml(message.song.title || message.song.songId)}》`
             : ''
+          // 贴纸消息：有图片地址就渲染大图（降级文案不重复显示）；
+          // 否则按普通文本处理（含 `[表情名]` 行内替换）。
+          const body = stickerUrl
+            ? `<span class="ct"><img class="chat-sticker" src="${escapeHtml(
+                stickerUrl,
+              )}" alt="${escapeHtml(
+                message.emoji?.emojiName || text || '表情',
+              )}" title="${escapeHtml(text || '表情')}" loading="lazy" /></span>`
+            : `<span class="ct">${formatEmojiText(
+                text,
+                state.emoji.map,
+                escapeHtml,
+              )}</span>`
           return `<li class="${kind}">
         <span class="cu">${escapeHtml(message.nickname || message.uid)}</span>
-        <span class="ct">${escapeHtml(message.text || (message.emoji ? '[表情] ' + escapeHtml(message.emoji.emojiName || '') : ''))}</span>
+        ${body}
         ${extra ? `<span class="cs">${extra}</span>` : ''}
         <span class="cTime">${message.ts ? new Date(message.ts).toLocaleTimeString() : ''}</span>
       </li>`
@@ -844,6 +1216,10 @@ const actions = {
     store.apply('status', body, { now: Date.now(), source: 'room/create' })
     log(`已创建房间 ${info.roomId}（${type === '2' ? '公房' : '私房'}）`)
     await syncStatus().catch(() => {})
+    await Promise.all([
+      syncMembers().catch(() => {}),
+      syncChat().catch(() => {}),
+    ])
     startTimer()
     render()
   },
@@ -878,6 +1254,10 @@ const actions = {
           `已加入房间 ${roomId}（inviterUid=${inviterUid}）：心跳与队列同步已启动`,
         )
         await syncStatus().catch(() => {})
+        await Promise.all([
+          syncMembers().catch(() => {}),
+          syncChat().catch(() => {}),
+        ])
         startTimer()
         render()
         if (state.chatRoomId) connectIm().catch(() => {})
@@ -983,6 +1363,15 @@ const actions = {
     im.dispose('手动断开')
     log('已断开 IM')
   },
+  toggleEmoji: () => {
+    state.emoji.open = !state.emoji.open
+    if (state.emoji.open) ensureStickerGroups()
+    renderEmojiPanel()
+  },
+  emojiMore: () => {
+    const groupId = activeEmojiGroupId()
+    if (groupId) loadStickerGroupPage(groupId, true)
+  },
   chatSend: async () => {
     if (!canWrite()) return
     const text = $('chat-text').value.trim()
@@ -1044,6 +1433,31 @@ function bind() {
       bizId: button.getAttribute('data-biz'),
     })
   })
+
+  // 表情面板：tab 切换 + 点文字表情插入 / 点贴纸直接发
+  const emojiTabs = $('emoji-tabs')
+  if (emojiTabs) {
+    emojiTabs.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-emoji-tab]')
+      if (!button) return
+      selectEmojiTab(button.getAttribute('data-emoji-tab'))
+    })
+  }
+  const emojiGrid = $('emoji-grid')
+  if (emojiGrid) {
+    emojiGrid.addEventListener('click', (event) => {
+      const textButton = event.target.closest('[data-emoji-text]')
+      if (textButton) {
+        appendTextEmoji(textButton.getAttribute('data-emoji-text'))
+        return
+      }
+      const stickerButton = event.target.closest('[data-emoji-sticker]')
+      if (!stickerButton) return
+      const index = Number(stickerButton.getAttribute('data-emoji-sticker'))
+      const item = state.emoji.items[index]
+      if (item) sendSticker(item)
+    })
+  }
 
   $('candidate-list').addEventListener('click', (event) => {
     const joinButton = event.target.closest('[data-join]')
@@ -1130,6 +1544,7 @@ function render() {
   renderRoom()
   renderInvite()
   renderDebug()
+  renderEmojiPanel()
   refreshWriteButtons()
 }
 
@@ -1143,6 +1558,7 @@ store.subscribe(() => {
 })
 bind()
 render()
+initEmoji()
 
 // URL 参数：?observe=<roomId>&chat=<chatRoomId> 直接进入旁观模式
 //（可分享的链接；不带参数时默认加载离线样例）

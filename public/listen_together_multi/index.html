@@ -44,8 +44,6 @@
         <div class="row">
           <span class="write-lock" id="write-lock">只读模式</span>
           <label><input type="checkbox" id="write-toggle" /> 允许写操作（只对自己的房间生效）</label>
-          <input type="text" id="chat-text" placeholder="要发的消息（写操作）" />
-          <button data-action="chatSend" data-write="1">发言</button>
           <button data-action="likeSong" data-write="1">点赞当前歌</button>
         </div>
         <div class="row">
@@ -148,6 +146,31 @@
           <h3>聊天</h3>
           <ul class="list chat" id="chat-list"></ul>
           <p class="meta" id="chat-meta"></p>
+          <div class="row">
+            <input
+              type="text"
+              id="chat-text"
+              placeholder="要发的消息（写操作）；[表情名] 会自动渲染成行内小图"
+            />
+            <button data-action="chatSend" data-write="1">发言</button>
+            <button
+              data-action="toggleEmoji"
+              id="emoji-toggle"
+              aria-expanded="false"
+            >
+              表情 ▾
+            </button>
+          </div>
+          <div class="emoji-panel" id="emoji-panel" hidden>
+            <div class="row emoji-tabs" id="emoji-tabs"></div>
+            <p class="meta" id="emoji-hint"></p>
+            <div class="emoji-grid" id="emoji-grid"></div>
+            <div class="row">
+              <button data-action="emojiMore" id="emoji-more" hidden>
+                加载更多
+              </button>
+            </div>
+          </div>
         </section>
 
         <section class="block">
@@ -191,6 +214,7 @@
         <p>
           接口说明见 <a href="/docs/home.md">接口文档</a> ·
           房间类型与云信 IM 协议见 <a href="/docs/im-protocol.md">IM 协议</a> ·
+          表情的增删改 / 上传见 <a href="/social_demo/">社交表情 Demo</a> ·
           设计说明见 <code>public/listen_together_multi/README.md</code>
         </p>
       </footer>

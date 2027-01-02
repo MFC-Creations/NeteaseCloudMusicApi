@@ -90,9 +90,11 @@ export const statusGet = (timing) =>
 /**
  * 查账号信息——用来判断登录态。
  *
- * 注意：**未登录时这个接口也返回 code=200**，只是 `data.account.id` /
- * `data.profile.userId` 为空；游客（有 MUSIC_A、无 MUSIC_U）会带
- * `data.account.anonymousUser = true`。所以判据是「有没有 id」，不是 code。
+ * 注意：**未登录时这个接口也返回 code=200**，只是 `account.id` /
+ * `profile.userId` 为空；游客（有 MUSIC_A、无 MUSIC_U）会带
+ * `account.anonymousUser = true`。实测本仓库 `/user/account` 的 `account` /
+ * `profile` 在**顶层**（没有 `data` 包裹），这里两种形状都兼容。
+ * 判据是「有没有 id」，不是 code。
  */
 export const userAccount = () => get('/user/account')
 
@@ -170,6 +172,25 @@ export const songOperate = (roomId, operate, song) =>
 
 export const chatSend = (payload) =>
   get('/listentogether/multi/chat/send', payload)
+
+// ── 表情（社交表情 / 评论表情）──────────────────────────────
+// 多人房（MULTI_MATCH_SONG）聊天面板的贴纸来自 social/emoji/*，不是
+// /listentogether/emoticon/get（那是双人房 FRIEND / MATCH_SONG 的场景表情）。
+
+/** 表情分组：resourceType 3=一起听房间，2=私信。 */
+export const socialEmojiGroups = (resourceType = 3) =>
+  get('/social/emoji/groups', { resourceType })
+
+/** 分组内表情（游标分页）：`cursor` 取上一页 `page.cursor`，`size` 上限 50。 */
+export const socialEmojiGroupPage = (emojiGroupId, cursor = '', size = 50) =>
+  get('/social/emoji/groups/detail/page', { emojiGroupId, cursor, size })
+
+/** 全部评论大表情（`data.emojis`）：接口只给 picId，行内 `[名]` 映射用。 */
+export const socialEmojiHomeAll = () => get('/social/emoji/bff/home/all')
+
+/** 评论表情分组（`data.expressions[]`，每组带 picIds）。 */
+export const commentExpressionList = (updateTime = 0) =>
+  get('/comment/expression/list', { updateTime })
 
 export const roomCreate = (payload) =>
   get('/listentogether/multi/room/create', payload)

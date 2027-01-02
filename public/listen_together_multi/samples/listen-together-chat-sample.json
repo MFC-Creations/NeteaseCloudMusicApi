@@ -1,0 +1,207 @@
+{
+  "_note": "聊天历史脱敏样例（构造）：覆盖普通文本、文字表情 [名] 行内、一起听贴纸(3001)、自定义收藏表情(1) 降级文案、推荐歌曲与点赞互动。uid/nickname/房间都已脱敏；表情图是公开 CDN 地址。",
+  "code": 200,
+  "data": {
+    "records": [
+      {
+        "sendUid": 10000002,
+        "messageId": null,
+        "msgId": "sample_chat_1",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众A",
+        "sendTime": 1798726601000,
+        "interactType": 0,
+        "msgType": 0,
+        "subType": null,
+        "imChatRoomMsgBody": {
+          "text": "大家好，一起来听歌～",
+          "mainStateUids": [],
+          "mainStateText": "大家好，一起来听歌～",
+          "msgRichText": null
+        },
+        "emoji": null,
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001"
+        }
+      },
+      {
+        "sendUid": 10000003,
+        "messageId": null,
+        "msgId": "sample_chat_2",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众B",
+        "sendTime": 1798726605000,
+        "interactType": 0,
+        "msgType": 0,
+        "subType": null,
+        "imChatRoomMsgBody": {
+          "text": "这个歌单太合适了[大笑][可爱]",
+          "mainStateUids": [],
+          "mainStateText": "这个歌单太合适了[大笑][可爱]",
+          "msgRichText": null
+        },
+        "emoji": null,
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001"
+        }
+      },
+      {
+        "sendUid": 10000004,
+        "messageId": null,
+        "msgId": "sample_chat_3",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众C",
+        "sendTime": 1798726610000,
+        "interactType": 0,
+        "msgType": 0,
+        "subType": null,
+        "imChatRoomMsgBody": {
+          "text": "[击掌]",
+          "mainStateUids": [],
+          "mainStateText": "[击掌]",
+          "msgRichText": null
+        },
+        "emoji": {
+          "emojiName": "击掌",
+          "emojiId": 3006,
+          "emojiGroupId": 3001,
+          "width": 300,
+          "height": 300,
+          "format": "gif",
+          "emojiImgUrl": "http://p1.music.126.net/lxA285-v8jSvcJxD1YDjsg==/109951166368227986.gif",
+          "picId": "109951166368227986"
+        },
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001",
+          "emoji": {
+            "emojiName": "击掌",
+            "emojiId": 3006,
+            "emojiGroupId": 3001,
+            "width": 300,
+            "height": 300,
+            "format": "gif",
+            "emojiImgUrl": "http://p1.music.126.net/lxA285-v8jSvcJxD1YDjsg==/109951166368227986.gif",
+            "picId": "109951166368227986"
+          }
+        }
+      },
+      {
+        "sendUid": 10000002,
+        "messageId": null,
+        "msgId": "sample_chat_4",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众A",
+        "sendTime": 1798726615000,
+        "interactType": 0,
+        "msgType": 0,
+        "subType": null,
+        "imChatRoomMsgBody": {
+          "text": "（升级App到最新版本即可查看该消息）",
+          "mainStateUids": [],
+          "mainStateText": "（升级App到最新版本即可查看该消息）",
+          "msgRichText": null
+        },
+        "emoji": {
+          "emojiName": "",
+          "emojiId": 10075538,
+          "emojiGroupId": 1,
+          "width": 600,
+          "height": 600,
+          "format": "gif",
+          "emojiImgUrl": "http://p1.music.126.net/vfM-tcU3COICeLmh3QNHfw==/109951169419221000.gif",
+          "picId": "109951169419221000"
+        },
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001",
+          "emoji": {
+            "emojiName": "",
+            "emojiId": 10075538,
+            "emojiGroupId": 1,
+            "width": 600,
+            "height": 600,
+            "format": "gif",
+            "emojiImgUrl": "http://p1.music.126.net/vfM-tcU3COICeLmh3QNHfw==/109951169419221000.gif",
+            "picId": "109951169419221000"
+          }
+        }
+      },
+      {
+        "sendUid": 10000005,
+        "messageId": null,
+        "msgId": "sample_chat_5",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众D",
+        "sendTime": 1798726620000,
+        "interactType": 1,
+        "msgType": 2,
+        "subType": 0,
+        "imChatRoomMsgBody": {
+          "text": "听众D推荐了歌曲：《晴天 - 周杰伦》",
+          "mainStateUids": [10000005],
+          "mainStateText": "听众D推荐了歌曲：《晴天》",
+          "msgRichText": null
+        },
+        "emoji": null,
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "resourceInfo": {
+          "resourceId": 186016,
+          "bizId": 186016,
+          "title": "晴天",
+          "artistName": ["周杰伦"],
+          "coverUrl": "https://example.invalid/cover.jpg",
+          "upCnt": 0,
+          "zanCnt": 0
+        },
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001"
+        }
+      },
+      {
+        "sendUid": 10000006,
+        "messageId": null,
+        "msgId": "sample_chat_6",
+        "avatarUrl": "https://example.invalid/avatar.jpg",
+        "nickname": "听众E",
+        "sendTime": 1798726625000,
+        "interactType": 3,
+        "msgType": 1,
+        "subType": 0,
+        "imChatRoomMsgBody": {
+          "text": "听众A浅赞一下《晴天》",
+          "mainStateUids": [10000002],
+          "mainStateText": "听众A点赞了歌曲《晴天》",
+          "msgRichText": null
+        },
+        "emoji": null,
+        "onlyCanSeeUserIds": null,
+        "roomId": "sample_room_0001",
+        "clientExt": {
+          "bizType": "listenTogether",
+          "ltType": "MULTI_MATCH_SONG",
+          "roomId": "sample_room_0001"
+        }
+      }
+    ],
+    "page": { "size": 50, "cursor": "", "more": false },
+    "pinnedMessage": null
+  }
+}
