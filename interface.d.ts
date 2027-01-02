@@ -2417,7 +2417,10 @@ export function listentogether_emoticon_get(
 ): Promise<Response>
 
 export function listentogether_emoticon_report(
-  params: RequestBaseConfig,
+  params: {
+    roomId: string | number
+    emoticonType: string
+  } & RequestBaseConfig,
 ): Promise<Response>
 
 export function listentogether_listening_privacy_get(
@@ -2437,7 +2440,11 @@ export function listentogether_multi_chat_send(
     chatroomId?: string | number
     roomId?: string | number
     text?: string
-    emoji?: string
+    msg?: string
+    msgType?: string | number
+    emoji?: string | Record<string, unknown>
+    ignoreUserIds?: string | Array<string | number>
+    ltType?: string
   } & RequestBaseConfig,
 ): Promise<Response>
 
@@ -2767,6 +2774,9 @@ export function social_emoji_cancel(
 export function social_emoji_upload(
   params: {
     imgs?: string | string[]
+    imgFile?: unknown
+    width?: string | number
+    height?: string | number
   } & RequestBaseConfig,
 ): Promise<Response>
 
@@ -2776,7 +2786,8 @@ export function social_emoji_bff_home_all(
 
 export function social_emoji_bff_home_groups(
   params: {
-    resourceType?: string | number
+    scene?: string
+    needShowNewExpression?: boolean
   } & RequestBaseConfig,
 ): Promise<Response>
 

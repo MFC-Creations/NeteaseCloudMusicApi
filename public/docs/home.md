@@ -3728,6 +3728,14 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 
 > 这版还不是成品界面，是「房间对象模型」的调试台：把快照、心跳、队列、成员、聊天和云信 IM 消息 apply 进同一个房间对象，把字段来源与完整性摊开看。设计说明见 `public/listen_together_multi/README.md`。
 
+社交表情 demo（`social/emoji/*` 分组 / 收藏 / 删除 / 上传 / 评论大表情浏览）:
+
+代码: `public/social_demo/`
+
+访问地址: http://localhost:3000/social_demo/
+
+> 对应接口说明见下文「多人一起听相关」的 §12.7。上传走本仓库扩展的 multipart `imgFile`（服务端先传 NOS 拿 picId 再调上游 `social/emoji/upload`）。
+
 ### 多人一起听相关
 
 > **Cookie 读取**：本组接口都需要登录态。Cookie 按「请求头 → `cookie` 参数 → 环境变量 `NETEASE_COOKIE`」的顺序取，请求头里的 Cookie 优先级最低。也就是说浏览器把整串 Cookie 放在请求头即可（HttpOnly 的 `MUSIC_U` 也能带上），命令行调用则用 `?cookie=MUSIC_U=xxx; os=android`。
@@ -4074,7 +4082,13 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 **关键字段：** `records[].onlyCanSeeUserIds` 非空表示该消息只对列表内的 uid 可见；`interactType=2` 代表顶歌，`interactType=5` 代表红心。
 
-> 渲染正文优先使用 `imChatRoomMsgBody.text`。`mainStateText` 在部分系统/互动消息里会用占位符替换歌名或用户名（例如把歌名显示成用户名），不能作为首选；`emoji` 消息再单独用 `clientExt.emoji` / `emoji` 展示图片。
+> **文案怎么选**：`imChatRoomMsgBody` 分主态/客态两份文案——`text` 是公共客态文案，`mainStateText` 是发送人主态文案。原生客户端只比较 `mainStateUids[0]`：等于当前 uid 就展示 `mainStateText`，否则展示 `text`。两条文案都是拼好的中文叙述句，**不是占位符**；带 `%s` 占位符的是 `multiLtRoomUserAgg.text/nextText`（房间文案），与此无关。
+>
+> **表情消息**：正文可能只是降级文案「（升级App到最新版本即可查看该消息）」，真实图片在 `emoji`（或 `clientExt.emoji`）里——优先用 `emoji.emojiImgUrl` 展示，不要靠 `emojiName` 是否为空来判断。表情对象实测 8 个字段：`emojiName, emojiId, emojiGroupId, emojiImgUrl, width, height, format, picId`（`picId` 可能是 18 位数字，注意精度）。
+>
+> **不要因为 `msgRichText` 为空就丢弃互动消息**：实测 42 条历史里 `msgRichText` 全为 `null`，`msgType=1/2` 的消息靠 `interactType` + `text/mainStateText` 渲染。
+>
+> **`msgType` / `interactType` 枚举**：`msgType` 0=NORMAL（文本/大表情/语音）、1=INTERACT（互动）、2=RCMDSONG（推荐歌曲，也包含 `interactType=0` 的「来了，带来歌曲」入场）、3=GENERAL；`interactType` 0=入场/无、1=推荐加歌、2=顶歌、3=点赞、4=切歌、5=红心、8=「来啦！@ 邀请人」。
 
 #### 10. 多人一起听 - 发送聊天消息
 
@@ -4085,10 +4099,47 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 **请求字段 :**
 
 - `roomId` / `chatRoomId` : 房间 id / 聊天室 id
-- `text` : 文本内容；表情消息可传 `[表情名]` 作为兜底文本
-- `emoji` : 仅表情消息需要，结构为 `{ emojiId, emojiGroupId, emojiName, emojiImgUrl, width, height, format }`
+- `text` : 文本内容；表情消息传 `[emojiName]` 或降级文案
+- `emoji` : 仅贴纸消息需要。可传对象，也可传 JSON 字符串（浏览器 GET 只能传字符串，本仓库会 `JSON.parse` 回对象）；**结构见下**，`picId` 用字符串避免大整数丢精度：
+  `{ name, emojiId, picId, width, height, emojiGroupId, format, emojiImgUrl, emojiName }`
+- `msgType` : 消息类型，默认 `0`（文本/贴纸都是 0；贴纸**不是** 1）
+- `ignoreUserIds` : 可选，JSON 数组字符串或数组；官方多人房发消息会带 `[当前用户 uid]`，避免自己收到回推
+- `ltType` : 可选，默认 `MULTI_MATCH_SONG`
 
-> 表情消息最终写入 `clientExt.emoji`；`emojiImgUrl` 建议转 HTTPS，避免 HTTPS 页面混合内容。
+**贴纸正文规则**（官方 `MessageSendServiceImpl`）：
+
+- 普通贴纸：`text = "[emojiName]"`（取接口的 `emojiName`，不是 `name`）；
+- 自定义表情（`emojiGroupId === "1"`）或 `emojiName` 为空：`text = "（升级App到最新版本即可查看该消息）"`（服务端落库的文案 `App`/`APP` 大小写有版本差异，展示时按 `emoji` 是否存在判断更稳）；
+- 文字表情（小黄脸/多多西西）**不是**「正文 `[名]` + `clientExt.emoji`」：点选只把 `[名称]` 插进输入框，发送走普通文本，不带 `emoji`。
+
+**组装后的 `clientExt` / `msgBody`（对象视图，实际是 JSON 字符串）**：
+
+```json
+// clientExt
+{
+  "bizType": "listenTogether",
+  "ltType": "MULTI_MATCH_SONG",
+  "roomId": "<roomId>",
+  "emoji": {
+    "name": "击掌",
+    "emojiId": 3006,
+    "picId": "109951166368227986",
+    "width": 300,
+    "height": 300,
+    "emojiGroupId": "3001",
+    "format": "gif",
+    "emojiImgUrl": "http://p1.music.126.net/...gif",
+    "emojiName": "击掌"
+  },
+  "ignoreUserIds": ["<currentUserId>"]
+}
+// msgBody
+{ "msg": "[击掌]", "msgType": 0 }
+```
+
+> 多人房（`MULTI_MATCH_SONG`）的贴纸分组来自 `/social/emoji/groups?resourceType=3` + `/social/emoji/groups/detail/page`；双人房（`FRIEND` / `MATCH_SONG`）的场景表情走 `/listentogether/emoticon/report`，不走这里。特殊房（`specialOperate=true`）按官方口径可改走 `/middle/im/chatroom/special/send`（参数体相同）。
+>
+> `emojiImgUrl` 建议转 HTTPS，避免 HTTPS 页面混合内容。
 
 #### 11. 多人一起听 - 获取全量待播队列
 
@@ -4285,21 +4336,21 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 | 接口 | 主要参数 | 说明 |
 | --- | --- | --- |
-| `/listentogether/emoticon/get` | `scenes`：JSON 数组字符串 | 获取一起听聊天表情；返回 `data.result` |
-| `/listentogether/emoticon/report` | 表情/举报相关字段 | 举报表情 |
+| `/listentogether/emoticon/get` | `scenes`：JSON 数组字符串，默认 `["FRIEND","MATCH_SONG"]` | 双人房场景表情；返回 `data.result[]`（`{scene, emoticons:[{type,icon,video,enable}]}`）。多人房贴纸不在这里，见 12.7 |
+| `/listentogether/emoticon/report` | `roomId`、`emoticonType` | **发送**双人房场景表情（`emoticonType` 取 `emoticon/get` 的 `type`，如 `kiss`/`hi`/`give_pls`），不是举报 |
 | `/listentogether/listening/privacy/get` | 无 | 获取一起听隐私开关；实测返回 `visibleStatus`、`inviteEnabled`、`entranceStatus`、`streakSwitch` |
 | `/listentogether/listening/privacy/update` | `privacyKey`、`value` | 更新隐私开关 |
 | `/listentogether/multi/match/chatPinnedMessage/operate` | 置顶消息操作字段 | 房间置顶消息 |
 | `/listentogether/multi/room/tag` | 房间标签字段 | 房间标签 |
 | `/listentogether/song/listening/users` | `songId`，可选翻页 | 正在听这首歌的用户；返回 `users`、`nextPage`、`hasMore` 等 |
 | `/listentogether/virtual/characters/list` | 无 | AI 一起听虚拟角色列表 |
-| `/listentogether/ask/for/vip` | 房间/用户相关字段 | 请求 VIP 表情/权益 |
+| `/listentogether/ask/for/vip` | `roomId`、`type` | 双人房 `give_pls` 表情的 VIP 分支 |
 | `/listentogether/multi/song/privilege/check` | `ids`：JSON 数组字符串 | 检查歌曲能否被推荐；内部请求路径是官方拼写 `/api/lisetn/together/...` |
 
 调用例子：
 
 ```text
-/listentogether/emoticon/get?scenes=%5B%22chat%22%5D
+/listentogether/emoticon/get?scenes=%5B%22FRIEND%22%2C%22MATCH_SONG%22%5D
 /listentogether/listening/privacy/get
 /listentogether/song/listening/users?songId=1901371647
 /listentogether/multi/song/privilege/check?ids=%5B%221901371647%22%5D
@@ -4338,25 +4389,87 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 /middle/im/chatroom/special/send
 ```
 
-#### 12.7 社交表情（聊天表情面板用）
+#### 12.7 社交表情（聊天面板 / 增删改 / 上传）
 
-一起听聊天里的表情面板要用到这些接口（`/listentogether/emoticon/get` 是房间自带的表情，
-下面这组是网易云的自定义贴纸 / 评论表情）：
+多人房（`MULTI_MATCH_SONG`）聊天面板的贴纸来自这组接口；`/listentogether/emoticon/get` 是双人房（`FRIEND` / `MATCH_SONG`）的场景表情，不要混用。
 
 | 接口 | 主要参数 | 说明 |
-|---|---|---|
-| `/social/emoji/groups` | `resourceType`（3=一起听房间，2=私信） | 自定义贴纸分组 |
-| `/social/emoji/groups/detail/page` | `emojiGroupId`、`cursor`、`size` | 分组内贴纸详情（分页） |
-| `/social/emoji/collect` | `emojiId`、`emojiGroupId` | 收藏表情到自己的贴纸组 |
-| `/social/emoji/cancel` | `emojiIds`（JSON 数组字符串） | 取消收藏 |
-| `/social/emoji/upload` | `imgs`（JSON 数组字符串） | 上传自定义贴纸 |
-| `/social/emoji/bff/home/all` | 无 | 全部贴纸（行内 `[表情名]` 映射用） |
-| `/social/emoji/bff/home/groups` | `resourceType` | 首页贴纸分组 |
-| `/social/emoji/bff/home/detail` | `groupId`、`type`、`scene` | 分组详情（`scene=comment` 是评论场景） |
-| `/comment/expression/list` | `updateTime` | 评论表情（按 updateTime 增量拉） |
+| --- | --- | --- |
+| `/social/emoji/groups` | `resourceType`（3=一起听房间，2=私信） | 贴纸分组；返回 `data.emojiGroups[]` |
+| `/social/emoji/groups/detail/page` | `emojiGroupId`、`cursor`、`size`（≤50） | 分组内贴纸（游标分页）；返回 `data.emojis[]` / `emojiCount` / `page` |
+| `/social/emoji/collect` | `emojiId`、`emojiGroupId`（都传字符串） | 收藏到自己的自定义表情组 |
+| `/social/emoji/cancel` | `emojiIds`（JSON 数组字符串） | 取消收藏 / 删除自定义表情 |
+| `/social/emoji/upload` | `imgFile`（multipart 文件）或 `imgs`（JSON 数组字符串） | 上传自定义表情；见下方「上传」 |
+| `/social/emoji/bff/home/all` | 无 | 全部评论大表情；返回 `data.emojis[]`（实测 149 项） |
+| `/social/emoji/bff/home/groups` | `scene`（`comment` / 空串 / `NOTE_COMMENT`） | 评论大表情分组；返回 `data.emojiGroups[]` |
+| `/social/emoji/bff/home/detail` | `groupId`、`type`、`scene` | 分组详情；返回 `data.emojis[]` |
+| `/comment/expression/list` | `updateTime` | 评论表情分组；返回 `data.expressions[]`（每组带 `picIds`） |
 
-> 这些接口不在反作弊清单里，正常用 `eapi` 即可；返回里的大 ID 建议带
-> `preserveBigInt`（本仓库已默认对一起听相关接口开启）。
+实测分组（`resourceType=3`）：`1 自定义表情`（`edit:true`）、`4001 多多西西大表情`、`3001 一起听`。`groups/detail/page` 的 `cursor` 取上一页 `page.cursor`，`page.more === true` 才继续。
+
+**分组详情返回**（`/social/emoji/groups/detail/page`）：
+
+```json
+{
+  "code": 200,
+  "data": {
+    "emojis": [
+      {
+        "emojiId": 8989719,
+        "emojiGroupId": 1,
+        "emojiName": "",
+        "emojiImgUrl": "http://p1.music.126.net/.../109951169239830280.gif",
+        "picId": "109951169239830280",
+        "picIdStr": "109951169239830280",
+        "format": "gif",
+        "width": 112,
+        "height": 112
+      }
+    ],
+    "emojiCount": { "availableNum": 210, "totalLimitNum": 500 },
+    "page": { "size": 50, "cursor": "1783488096163", "more": true }
+  }
+}
+```
+
+- `emojiImgUrl` 在 `groups/detail/page` 非空；`bff/home/all` 与 `bff/home/detail` 的 `emojiImgUrl` 实测为 `null`，要用 `picIdStr` / `picId` 自行换算。
+- `bff/home/groups` 的 `scene` 实测：`comment` 与空串都返回 9 组，`NOTE_COMMENT` 返回 12 组（多 3 个艺人表情组）。
+- `comment/expression/list` 的 `enable` 实测全为 `false`，不要拿它过滤。
+
+**picId → 图片 URL**（官方原生 `ImageUrlUtils.b(long)` 的等价算法）：
+
+```js
+// magic XOR → MD5 → base64（'/' 换 '_'，'+' 换 '-'）→ <hash>/<id>.<ext>
+const magic = '3go8&$8*3*3h0k(2)2'
+// xored[i] = id[i] ^ magic[i % magic.length]
+// url = https://p1.music.126.net/<base64(md5(xored))>/<picIdStr>.<format>
+```
+
+- **大整数精度**：`picId` 是 18 位，超过 `Number.MAX_SAFE_INTEGER`，直接 `JSON.parse` 会舍入成相邻的 id（那可能是另一张真实存在的图，不报错，更隐蔽）。本仓库对相关接口默认 `preserveBigInt: true`，15 位以上整数会以字符串返回；自己写客户端时请用 `picIdStr` / `emojiImgUrl`，不要用数字 `picId` 拼 URL。`bff/home/all` 只有 `picId`（本仓库已按字符串透传）。
+- `format` 实测有 `jpg` / `png` / `gif` / `jpeg`：先 `toLowerCase()`，兜底 `jpg`；CDN 上扩展名不影响内容。
+- 官方表情图链路**不拼** `?param=`；要缩略图用 `?param=100y100`（`?param=100y-1` 实测不缩放）。
+- 官方客户端走原生桥 `getImageUrlByDocId`（不自己算）；浏览器 / Node 客户端没有原生桥，才需要按上面的式子换算。
+
+**上传自定义表情**（`/social/emoji/upload`）：
+
+- 上游 `/api/social/emoji/upload` **只收 `imgs`**（JSON 数组字符串，每项 `{ picId, width, height, format }`），图片二进制不经过它：官方客户端先把图片传到网易云图片服务（NOS）拿 `picId`，再调这个接口入库。
+- 因此本仓库同时支持两种调用：
+  1. `POST /social/emoji/upload?cookie=...`，`multipart/form-data`，文件字段名 `imgFile`（png/jpeg/gif），可选 `width` / `height`；服务端先走 NOS 图片上传（`/api/nos/token/alloc` + `nosup-hz1.127.net`）拿到 `picId`，再自动调上游。返回上游结果 `data.emojiMap[]`（含新 `emojiId` / `picId`）。
+  2. `GET /social/emoji/upload?imgs=[...]`：已有 `picId` 时直接透传（与上游一致）。
+- 上传成功后新表情进入 `emojiGroupId=1`（自定义表情）；用 `groups/detail/page?emojiGroupId=1` 能看到它，`cancel` 可删除（元素是 `emojiId`，不是 `picId`）。
+
+**收藏 / 取消收藏**：
+
+```text
+/social/emoji/collect?emojiId=<emojiId>&emojiGroupId=<emojiGroupId>
+/social/emoji/cancel?emojiIds=%5B%22<emojiId>%22%5D
+```
+
+**Demo**：
+
+- `/listen_together_multi/`：聊天里渲染 `record.emoji` 贴纸与 `[表情名]` 行内小图；表情面板可点选文字表情（插入 `[名称]`）或贴纸（直接发送 `chat/send`）。
+- `/social_demo/`：贴纸分组浏览、分页、收藏/删除、上传、评论大表情浏览（只读）。
+
 
 #### 13. 多人一起听 - 获取聊天室地址
 
