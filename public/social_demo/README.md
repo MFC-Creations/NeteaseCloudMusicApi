@@ -453,10 +453,10 @@ curl -X POST "$BASE/social/emoji/upload?cookie=$COOKIE&timestamp=$(date +%s)" \
    - 日志 cookie 打码：请求行显示 `POST /social/emoji/upload?cookie=***&timestamp=…`，日志与页面均不含明文 cookie；
    - 清空 cookie 后回退服务端 `NETEASE_COOKIE` 并恢复登录态；全程无 JS 异常。
 
-**已知未验证项（留给端到端联调）**：
+**页面自检阶段未覆盖（已由下方端到端联调补上）**：
 
-- `GET /social/emoji/collect`、`GET /social/emoji/cancel`、`POST /social/emoji/upload` 的**真实写请求**未在页面自检阶段调用（避免污染账号数据）。其中上传 UI 已用 CDP mock 响应验证了成功/失败/`result:false`/非 JSON 404 与刷新组 1 的完整链路；收藏/删除只验证到按钮渲染、`confirm` 取消不发请求与本地状态逻辑。实际联调时请各点一次并确认：收藏后组 1 出现、删除后组 1 移除、真实上传后组 1 出现且 `emojiMap` 正确。
-- 上传路由由本仓库 `module/social_emoji_upload.js` 扩展提供；联调前请确认该路由已实现并重启服务（旧版仅支持 GET `imgs`）。本页面自检时启动的 `node app.js` 进程未加载后续修改，**未**用真实上传路由验证。
+- `GET /social/emoji/collect`、`GET /social/emoji/cancel`、`POST /social/emoji/upload` 的**真实写请求**未在页面自检阶段调用（避免污染账号数据）。其中上传 UI 已用 CDP mock 响应验证了成功/失败/`result:false`/非 JSON 404 与刷新组 1 的完整链路；收藏/删除在自检阶段只验证到按钮渲染、`confirm` 取消不发请求与本地状态逻辑。**真实写请求随后在下方「真实写接口端到端联调」里各点了一次，均成功。**
+- 上传路由由本仓库 `module/social_emoji_upload.js` 扩展提供（旧版仅支持 GET `imgs`）；自检时启动的 `node app.js` 进程未加载后续修改，同理由下方端到端联调验证。
 - 极端情况（如 210 项全部加载、连续快速删除、超大 GIF、剪贴板权限被拒）未逐一覆盖；代码有对应兜底与日志。
 - 未在真实 https 域名下验证；页面把图片统一升级为 https，如遇 CDN 证书/防盗链问题会在卡片显示「图片加载失败」。
 
