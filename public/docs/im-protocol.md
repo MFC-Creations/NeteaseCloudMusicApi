@@ -47,15 +47,64 @@ POST /listentogether/multi/chatroom/token
 {
   accId: '...',   // NIM 账号
   token: '...',   // NIM 登录 token
-  addr: '...'     // 主 NIM 地址，不一定是聊天室 WebSocket
+  addr: [         // NIM **link 服务器**地址数组（实测 2027-01-02）
+    'link15-bgp.yunxinfw.com:443',
+    'link12.yunxinfw.com:443'
+  ]
 }
 ```
 
 `token` 是账号级凭据，不要写入公开日志或交给第三方。接口还会校验来源 IP，内网/代理出口可能返回 `yunxinCode: 414, clientip invalid`。
 
-#### 2.2 创建 Chatroom 实例
+> **⚠️ `addr` 不能直接当 `chatroomAddresses` 用**
+>
+> `chatroom/token` 与 `chatroom/addr` 返回的 `addr` 实测都是 **`link*`（NIM 账号 link 服务器）**：
+>
+> - `chatroom/token` → `["link108-bgp.yunxinfw.com:443","link16.yunxinfw.com:443",...]`
+> - `chatroom/addr` → `["link17-bgp.yunxinfw.com:9092","link2-21.yunxinfw.com:9092",...]`（端口 `443` / `9092`）
+>
+> 把 `link*` 传给 NIM Chatroom SDK 的 `chatroomAddresses`，SDK 会对 link 服务器发起
+> `socket.io` 握手；link 服务器不返回 CORS 头，握手会被浏览器拦截，聊天室连不上
+> （独立项目实测遇到 `https://link*.yunxinw.com:9092/socket.io/...` 被 CORS 拦截）。
+> **聊天室 WebSocket 入口是 `chatwl*`**，要从 NIM 的 LBS 配置接口解析。
 
-官方客户端用的是云信 ChatRoom SDK。Web 端对应：
+#### 2.2 解析聊天室入口（NIM LBS）
+
+Web 端 NIM SDK 通过 LBS 配置接口获取服务器入口：
+
+```http
+GET https://lbs.netease.im/lbs/webconf.jsp/
+```
+
+实测（2027-01-02）：
+
+- 返回 `200`，`Content-Type: application/json`，并且**回显 `Origin`**（`Access-Control-Allow-Origin: http://localhost:3000`），浏览器可直接跨域请求；
+- 响应体顶层 `common.link` 同时包含 `weblink*`（账号 link）和 `chatwl*`（聊天室入口），例如：
+
+  ```json
+  {
+    "common": {
+      "link": [
+        "weblink-bgp.netease.im:443",
+        "weblink03.yunxinfw.com:443",
+        "chatwl02.yunxinfw.com:443",
+        "chatwl01.yunxinfw.com:443"
+      ]
+    }
+  }
+  ```
+
+- **只筛 `chatwl*`**（`link*` / `weblink*` 一律排除），去重后传给 `chatroomAddresses`；
+- 备用 LBS 地址（实测同样返回 200 并回显 `Origin`）：
+  - `https://lbs-sdk.netease.im/lbs/webconf.jsp`
+  - `https://lbs-sg.yunxinfw.com/lbs/webconf.jsp`
+- LBS 全部失败（或超时）再回退写死的 `chatwl01.yunxinfw.com:443` / `chatwl02.yunxinfw.com:443`；失败后可缓存 60s 兜底结果，避免每次重连都等超时。
+
+完整解析顺序与实现见 `public/listen_together_multi/js/im.mjs` 的 `resolveChatroomAddresses`。
+
+#### 2.3 创建 Chatroom 实例
+
+官方客户端用的是云信 ChatRoom SDK。Web 端对应（`addresses` 为上面解析出的 `chatwl*` 列表）：
 
 ```js
 const chatroom = Chatroom.getInstance({
@@ -66,10 +115,7 @@ const chatroom = Chatroom.getInstance({
   chatroomNick: '...',
   chatroomAvatar: '...',
   autoconnect: false,
-  chatroomAddresses: [
-    'chatwl01.yunxinfw.com:443',
-    'chatwl02.yunxinfw.com:443'
-  ],
+  chatroomAddresses: addresses, // 解析出的 chatwl*，例如 ['chatwl01.yunxinfw.com:443', 'chatwl02.yunxinfw.com:443']
   secure: true,
   binaryWebsocket: false, // 调试时可强制 JSON 帧，方便 DevTools 查看
   onmsgs(msgs) {

@@ -161,14 +161,27 @@
   和 mini 推送那条通道的 appKey 不是同一个，别混。
 - `token` 是账号级凭据：只在浏览器内存里用，不落盘、不打日志、不进录制文件。
 - 该接口会校验出口 IP，容器/代理后可能返回 `yunxinCode: 414, clientip invalid`。
+- **`data.addr` 不能直接当聊天室地址用**：实测它是 NIM **link 服务器**数组
+  （如 `["link15-bgp.yunxinfw.com:443","link12.yunxinfw.com:443",...]`）；`chatroom/addr`
+  返回的 `addr` 同样是 `link*`（含 `:9092` 端口）。把它传给 `chatroomAddresses`，SDK 会对
+  link 服务器做 `socket.io` 握手并被浏览器 CORS 拦截。
 
 ### 4.3 浏览器直连的前提与降级
 
 - 前提：HTTPS 页面（走 WSS）、`chatRoomId` 正确、`accId`/`token` 有效、appKey 匹配、客户端时间大致同步。
+- **聊天室地址从 NIM LBS 动态解析**（`im.mjs` 的 `resolveChatroomAddresses`）：
+  1. 调用方/上游明确给了 `chatwl*` → 直接用（`link*`/`weblink*` 会被 `filterChatroomAddresses` 滤掉）；
+  2. 请求 `https://lbs.netease.im/lbs/webconf.jsp/`，从 `common.link` 里筛 `chatwl*` 并去重。
+     实测返回 200 且回显 `Origin`（浏览器可直接跨域请求）；备用地址
+     `https://lbs-sdk.netease.im/lbs/webconf.jsp`、`https://lbs-sg.yunxinfw.com/lbs/webconf.jsp`；
+     成功结果在内存里缓存，重连不重复请求；
+  3. LBS 全部失败（单次 3s 超时）→ 回退 `chatwl01.yunxinfw.com:443` / `chatwl02.yunxinfw.com:443`，
+     60s 内不重复等 LBS 超时。
 - **SDK 没有随仓库分发**：`im.mjs` 从 CDN 拉
-  `https://unpkg.com/@yxim/nim-web-sdk@2.5.0/dist/NIM_BROWSER_SDK.js`。拉不到就抛错 →
+  `https://unpkg.com/@yxim/nim-web-sdk@9.21.21/dist/SDK/NIM_Web_Chatroom.js`（浏览器版聊天室 SDK，
+  全局名 `window.Chatroom`）。拉不到就抛错 →
   房间仍可以只用 HTTP 快照渲染（**降级成「只有 HTTP 快照」模式**）。
-  想内网/离线用：把 nim-web-sdk 下载到本地，改 `im.mjs` 的 `SDK_URL`。
+  想内网/离线用：把 nim-web-sdk 下载到本地，用 `?sdk=<url>` 或 `window.LT_SDK_URL` 指过去。
 - 调试：`binaryWebsocket: false` 时 WebSocket 面板能直接看到 JSON 帧。
 
 ### 4.4 断线重连：旧实例回调必须失效

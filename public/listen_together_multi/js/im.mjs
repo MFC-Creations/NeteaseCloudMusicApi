@@ -29,6 +29,154 @@ export const CHATROOM_APP_KEY = '3a6a3e48f6854dfa4e4464f3bdaec3b4'
 export const SDK_URL =
   'https://unpkg.com/@yxim/nim-web-sdk@9.21.21/dist/SDK/NIM_Web_Chatroom.js'
 
+/**
+ * 聊天室默认入口（LBS 解析失败时的兜底，与 NIM Web SDK 默认一致）。
+ *
+ * 注意：`/listentogether/multi/chatroom/token` 返回的 `addr` 实测是 NIM **link
+ * 服务器**（`link*.yunxinfw.com`），不是聊天室入口。把它当 `chatroomAddresses`
+ * 会让 SDK 去 `link*:9092/socket.io/...` 握手，被浏览器 CORS 拦截。
+ * 聊天室入口是 `chatwl*`，从下面的 LBS 配置接口动态拿。
+ */
+export const DEFAULT_CHATROOM_ADDRS = [
+  'chatwl01.yunxinfw.com:443',
+  'chatwl02.yunxinfw.com:443',
+]
+
+/**
+ * NIM Web SDK 的 LBS 配置接口。
+ *
+ * 响应 `common.link` 里同时有 `weblink*`（账号 link 服务器）和 `chatwl*`
+ * （聊天室入口），只筛 `chatwl*`。该接口会回显 `Origin`，浏览器可直接跨域请求。
+ * 主地址与 SDK 默认一致；备用来自响应里的 `lbs.backup` 和海外配置。
+ */
+export const CHATROOM_LBS_URLS = [
+  'https://lbs.netease.im/lbs/webconf.jsp/',
+  'https://lbs-sdk.netease.im/lbs/webconf.jsp',
+  'https://lbs-sg.yunxinfw.com/lbs/webconf.jsp',
+]
+
+// 只有 chatwl* 是聊天室入口；link*/weblink* 是 NIM 账号 link 服务器（不返回 CORS 头）
+const CHATROOM_ADDR_RE = /^chatwl[0-9a-z.-]+:\d{1,5}$/i
+const LBS_FETCH_TIMEOUT_MS = 3000
+const LBS_FAILURE_BACKOFF_MS = 60_000
+let lbsAddrCache = null
+let lbsFallbackUntil = 0
+
+/** 只保留合法的 `chatwl*` 入口（去重）；字符串按逗号/空白拆分。 */
+export function filterChatroomAddresses(addr) {
+  const raw = Array.isArray(addr)
+    ? addr
+    : typeof addr === 'string'
+      ? addr.split(/[,\s]+/)
+      : []
+  const clean = raw
+    .map((item) => String(item || '').trim())
+    .filter((item) => CHATROOM_ADDR_RE.test(item))
+  return [...new Set(clean)]
+}
+
+/** 过滤后的地址；没有可用的 `chatwl*` 时回退到 `DEFAULT_CHATROOM_ADDRS`。 */
+export function normalizeAddresses(addr) {
+  const clean = filterChatroomAddresses(addr)
+  return clean.length ? clean : [...DEFAULT_CHATROOM_ADDRS]
+}
+
+/** 从 LBS webconf 响应里提取聊天室入口（`common.link` 中筛 `chatwl*`）。 */
+export function extractChatroomAddressesFromLbs(payload) {
+  const common = payload && payload.common
+  const links =
+    common && Array.isArray(common.link)
+      ? common.link
+      : payload && Array.isArray(payload.link)
+        ? payload.link
+        : []
+  return filterChatroomAddresses(links)
+}
+
+const fetchWithTimeout = async (
+  fetchImpl,
+  url,
+  ms = LBS_FETCH_TIMEOUT_MS,
+) => {
+  const controller =
+    typeof AbortController === 'function' ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), ms) : null
+  try {
+    return await fetchImpl(url, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function fetchLbsChatroomAddresses(fetchImpl) {
+  if (typeof fetchImpl !== 'function') return []
+  for (const url of CHATROOM_LBS_URLS) {
+    try {
+      const response = await fetchWithTimeout(fetchImpl, url)
+      if (!response || !response.ok) continue
+      const payload = await response.json()
+      const addrs = extractChatroomAddressesFromLbs(payload)
+      if (addrs.length) return addrs
+    } catch {
+      // 某个 LBS 地址不可达/被 CORS 拦截就试下一个；全部失败再用兜底地址
+    }
+  }
+  return []
+}
+
+/**
+ * 解析最终用于 NIM SDK 的 `chatroomAddresses`：
+ * 1. 调用方/上游明确给了 `chatwl*` → 直接用；
+ * 2. 否则请求 LBS webconf 动态获取（浏览器可跨域）；
+ * 3. LBS 不可用时回退写死的 `chatwl01/02`（60s 内不重复等超时）。
+ *
+ * @param {string[]|string} [addr] 上游返回的地址（可能只有 link*）
+ * @param {{ fetchImpl?: Function, forceLbs?: boolean, onSource?: (source: string) => void }} [options]
+ *   `onSource` 会收到 `explicit` / `cache` / `backoff` / `lbs` / `fallback`
+ */
+export async function resolveChatroomAddresses(
+  addr,
+  { fetchImpl = globalThis.fetch, forceLbs = false, onSource } = {},
+) {
+  const report = (source) => {
+    if (typeof onSource === 'function') onSource(source)
+  }
+  const explicit = filterChatroomAddresses(addr)
+  if (explicit.length) {
+    report('explicit')
+    return explicit
+  }
+  if (lbsAddrCache && !forceLbs) {
+    report('cache')
+    return [...lbsAddrCache]
+  }
+  // LBS 全部失败后 60s 内直接走兜底，避免每次重连都等满超时；到期后再试
+  if (!forceLbs && lbsFallbackUntil > Date.now()) {
+    report('backoff')
+    return [...DEFAULT_CHATROOM_ADDRS]
+  }
+  const fromLbs = await fetchLbsChatroomAddresses(fetchImpl)
+  if (fromLbs.length) {
+    lbsAddrCache = fromLbs
+    lbsFallbackUntil = 0
+    report('lbs')
+    return [...fromLbs]
+  }
+  lbsFallbackUntil = Date.now() + LBS_FAILURE_BACKOFF_MS
+  report('fallback')
+  return [...DEFAULT_CHATROOM_ADDRS]
+}
+
+/** 仅用于测试：清掉本会话的 LBS 缓存。 */
+export function resetChatroomAddressCache() {
+  lbsAddrCache = null
+  lbsFallbackUntil = 0
+}
+
 let sdkPromise = null
 
 /**
@@ -95,7 +243,13 @@ export function createImConnection(handlers = {}) {
 
   let chatroom = null
   let generation = 0
-  const state = { status: 'idle', accId: '', chatRoomId: '' }
+  const state = {
+    status: 'idle',
+    accId: '',
+    chatRoomId: '',
+    addresses: [],
+    addressSource: '',
+  }
 
   const dispose = (reason) => {
     generation++
@@ -115,10 +269,20 @@ export function createImConnection(handlers = {}) {
   /**
    * 连接聊天室。
    *
-   * @param {{ accId: string, token: string, chatRoomId: string, nickname?: string, avatar?: string }} params
+   * @param {{ accId: string, token: string, chatRoomId: string, nickname?: string,
+   *   avatar?: string, addresses?: string[]|string }} params
+   *   `addresses` 可传上游 `addr`：只有 `chatwl*` 会被直接用（link* 被过滤），
+   *   否则从 NIM LBS 动态解析。
    */
   const connect = async (params) => {
-    const { accId, token, chatRoomId, nickname = '', avatar = '' } = params
+    const {
+      accId,
+      token,
+      chatRoomId,
+      nickname = '',
+      avatar = '',
+      addresses: explicitAddresses = [],
+    } = params
     if (!accId || !token || !chatRoomId) {
       throw new Error('缺少 IM 凭据：需要 accId / token / chatRoomId')
     }
@@ -130,6 +294,14 @@ export function createImConnection(handlers = {}) {
     dispose('reconnect')
 
     const mine = ++generation
+    let addressSource = ''
+    const addresses = await resolveChatroomAddresses(explicitAddresses, {
+      fetchImpl: params.fetchImpl,
+      onSource: (source) => {
+        addressSource = source
+      },
+    })
+    if (mine !== generation) return
     const instance = Chatroom.getInstance({
       appKey: CHATROOM_APP_KEY,
       account: accId,
@@ -138,10 +310,7 @@ export function createImConnection(handlers = {}) {
       chatroomNick: nickname,
       chatroomAvatar: avatar,
       autoconnect: false,
-      chatroomAddresses: [
-        'chatwl01.yunxinfw.com:443',
-        'chatwl02.yunxinfw.com:443',
-      ],
+      chatroomAddresses: addresses,
       secure: true,
       binaryWebsocket: false,
       onmsgs: (messages) => {
@@ -155,11 +324,17 @@ export function createImConnection(handlers = {}) {
     chatroom = instance
     state.accId = accId
     state.chatRoomId = String(chatRoomId)
+    state.addresses = addresses
+    state.addressSource = addressSource
 
     await instance.connect()
     if (mine !== generation) return
     state.status = 'connected'
-    emitStatus('connected', { chatRoomId: state.chatRoomId })
+    emitStatus('connected', {
+      chatRoomId: state.chatRoomId,
+      addresses,
+      addressSource,
+    })
     return instance
   }
 
@@ -169,6 +344,12 @@ export function createImConnection(handlers = {}) {
     },
     get chatRoomId() {
       return state.chatRoomId
+    },
+    get addresses() {
+      return state.addresses
+    },
+    get addressSource() {
+      return state.addressSource
     },
     connect,
     dispose,

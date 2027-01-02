@@ -4192,7 +4192,17 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 
 **可选参数 :** `bizName` : 默认 `music_listenTogether`；`appType` : 默认 `6`。
 
-**返回 :** `data.accId`、`data.token`、`data.addr`（主 NIM link 地址，通常不是聊天室 WebSocket 地址）。
+**返回 :** `data.accId`、`data.token`、`data.addr`（**NIM link 服务器地址数组**，实测形如 `["link15-bgp.yunxinfw.com:443","link12.yunxinfw.com:443",...]`）。
+
+> **⚠️ 不要把 `data.addr` 直接传给 `chatroomAddresses`**：`addr` 是 NIM **link 服务器**（`link*`），不是聊天室入口；SDK 对它做 `socket.io` 握手会被浏览器 CORS 拦截。聊天室入口是 **`chatwl*`**，从 NIM LBS 动态解析：
+>
+> ```text
+> GET https://lbs.netease.im/lbs/webconf.jsp/
+> → 取响应顶层 common.link 中匹配 chatwl* 的项（weblink* / link* 排除）
+> ```
+>
+> 该接口实测返回 200 并回显 `Origin`（`Access-Control-Allow-Origin`），浏览器可直接跨域请求。备用地址：`https://lbs-sdk.netease.im/lbs/webconf.jsp`、`https://lbs-sg.yunxinfw.com/lbs/webconf.jsp`；全部失败再回退 `chatwl01.yunxinfw.com:443` / `chatwl02.yunxinfw.com:443`。
+> 本仓库 demo（`public/listen_together_multi/js/im.mjs`）已内置 `resolveChatroomAddresses`（显式 `chatwl*` → LBS → 兜底）。完整说明见 [一起听 IM 协议](im-protocol.md?id=listen-together)。
 
 > IM 消息外壳、30000/30005/30008 字段、聊天/互动消息和关注一起听类型的完整解析，见 [一起听 IM 协议](im-protocol.md?id=listen-together)。
 
@@ -4473,7 +4483,7 @@ const magic = '3go8&$8*3*3h0k(2)2'
 
 #### 13. 多人一起听 - 获取聊天室地址
 
-说明 : 独立/匿名聊天室模式使用；普通 IM 模式优先用上面的 `chatroom/token`。
+说明 : 返回 NIM 服务器地址列表；**实测返回的也是 `link*`（部分端口 `9092`），不是 `chatwl*` 聊天室入口**，不能当 `chatroomAddresses` 直接用（聊天室入口请走上面的 NIM LBS 解析）。
 
 **接口地址 :** `/listentogether/multi/chatroom/addr`
 

@@ -322,6 +322,15 @@ button.primary {
   align-items: flex-start;
 }
 
+.nowplaying .cover {
+  width: 96px;
+  height: 96px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--code-bg);
+  flex: 0 0 auto;
+}
+
 .nowplaying .np-info {
   min-width: 0;
   flex: 1 1 auto;

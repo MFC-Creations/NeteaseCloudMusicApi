@@ -63,6 +63,16 @@ const state = {
   },
 }
 
+const ADDRESS_SOURCE_LABELS = {
+  explicit: '上游返回的 chatwl*',
+  cache: 'LBS 缓存',
+  lbs: 'LBS 动态解析',
+  backoff: '兜底（60s 内不重试）',
+  fallback: '兜底地址',
+}
+const describeAddressSource = (source) =>
+  ADDRESS_SOURCE_LABELS[source] || source || ''
+
 const im = createImConnection({
   onMessage: (message) => {
     store.apply('im', message, { now: Date.now(), source: 'nim' })
@@ -72,7 +82,9 @@ const im = createImConnection({
     if (!el) return
     // detail 可能是对象（错误码/原因），别直接拼成 [object Object]
     let extra = ''
-    if (detail && typeof detail === 'object') {
+    if (status === 'connected' && detail && detail.addressSource) {
+      extra = describeAddressSource(detail.addressSource)
+    } else if (detail && typeof detail === 'object') {
       extra = detail.code || detail.reason || detail.message || ''
     } else if (detail) {
       extra = String(detail)
@@ -362,8 +374,19 @@ async function connectIm() {
     chatRoomId,
     nickname: 'demo',
     avatar: '',
+    // token 返回的 addr 实测是 NIM link 服务器（link*.yunxinfw.com），不是聊天室入口；
+    // 交给 im.mjs 统一过滤：只有 chatwl* 会被直接用，否则从 NIM LBS 动态解析。
+    addresses: data.addr || [],
   })
-  log('IM 已连接：' + chatRoomId)
+  const source = describeAddressSource(im.addressSource)
+  log(
+    `IM 已连接：${chatRoomId}（${im.addresses[0] || '-'}${
+      source ? '，来源：' + source : ''
+    }）`,
+  )
+  if (im.addressSource === 'fallback' || im.addressSource === 'backoff') {
+    log('LBS 未解析到 chatwl* 聊天室地址，已使用兜底 chatwl01/02', 'err')
+  }
 }
 
 /** 进匹配池并收候选房号（不 ack 就是旁观）。 */
@@ -703,10 +726,12 @@ function renderEmojiPanel() {
   const hint = $('emoji-hint')
   if (hint) {
     if (groupId) {
-      hint.textContent = `点贴纸直接发送（chat/send + clientExt.emoji）${
-        emoji.count
-          ? ` · 可用 ${emoji.count.availableNum ?? 0}/${emoji.count.totalLimitNum ?? 0}`
+      const quota =
+        emoji.count && Number(emoji.count.totalLimitNum) > 0
+          ? ` · 可用 ${emoji.count.availableNum ?? 0}/${emoji.count.totalLimitNum}`
           : ''
+      hint.textContent = `点贴纸直接发送（chat/send + clientExt.emoji）${
+        quota
       }`
     } else if (emoji.groupsError) {
       // 离线样例/未登录时贴纸分组拿不到，说清楚原因而不是只显示文字表情
