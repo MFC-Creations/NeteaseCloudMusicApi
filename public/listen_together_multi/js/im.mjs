@@ -250,9 +250,26 @@ export function createImConnection(handlers = {}) {
     addresses: [],
     addressSource: '',
   }
+  let lastParams = null
+  let retryTimer = null
+  let connectTimer = null
+  let attempts = 0
+
+  const clearTimers = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    if (connectTimer) {
+      clearTimeout(connectTimer)
+      connectTimer = null
+    }
+  }
 
   const dispose = (reason) => {
     generation++
+    clearTimers()
+    attempts = 0
     const instance = chatroom
     chatroom = null
     if (instance) {
@@ -266,15 +283,23 @@ export function createImConnection(handlers = {}) {
     emitStatus('closed', reason)
   }
 
-  /**
-   * 连接聊天室。
-   *
-   * @param {{ accId: string, token: string, chatRoomId: string, nickname?: string,
-   *   avatar?: string, addresses?: string[]|string }} params
-   *   `addresses` 可传上游 `addr`：只有 `chatwl*` 会被直接用（link* 被过滤），
-   *   否则从 NIM LBS 动态解析。
-   */
-  const connect = async (params) => {
+  const scheduleReconnect = (mine, reason) => {
+    if (mine !== generation || !lastParams) return
+    clearTimers()
+    // 指数退避：1s, 2s, 4s, 8s, 16s，上限 20s
+    const delay = Math.min(20000, 1000 * 2 ** Math.min(attempts, 4))
+    attempts += 1
+    state.status = 'reconnecting'
+    emitStatus('reconnecting', { message: `${Math.round(delay / 1000)}s 后重连（${reason}）` })
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      if (mine === generation) open(mine)
+    }, delay)
+  }
+
+  async function open(mine) {
+    const params = lastParams
+    if (!params || mine !== generation) return
     const {
       accId,
       token,
@@ -283,59 +308,113 @@ export function createImConnection(handlers = {}) {
       avatar = '',
       addresses: explicitAddresses = [],
     } = params
+
+    state.status = 'connecting'
+    emitStatus('connecting')
+    try {
+      const Chatroom = await loadSdk()
+      if (mine !== generation) return
+      let addressSource = ''
+      const addresses = await resolveChatroomAddresses(explicitAddresses, {
+        fetchImpl: params.fetchImpl,
+        onSource: (source) => {
+          addressSource = source
+        },
+      })
+      if (mine !== generation) return
+      const instance = Chatroom.getInstance({
+        appKey: CHATROOM_APP_KEY,
+        account: accId,
+        token,
+        chatroomId: String(chatRoomId),
+        chatroomNick: nickname,
+        chatroomAvatar: avatar,
+        autoconnect: false,
+        chatroomAddresses: addresses,
+        secure: true,
+        binaryWebsocket: false,
+        onmsgs: (messages) => {
+          if (mine !== generation) return
+          for (const message of messages || []) {
+            if (handlers.onMessage) handlers.onMessage(message)
+          }
+        },
+        onconnect: () => {
+          if (mine !== generation) return
+          if (connectTimer) clearTimeout(connectTimer)
+          connectTimer = null
+          attempts = 0
+          state.status = 'connected'
+          emitStatus('connected', {
+            chatRoomId: state.chatRoomId,
+            addresses,
+            addressSource,
+          })
+        },
+        ondisconnect: (error) => {
+          if (mine !== generation) return
+          const reason = (error && (error.reason || error.message || error.code)) || 'disconnected'
+          const code = error && error.code
+          // 房间已关闭 / 被踢出 / 鉴权失败：不再重连（继续重连只会一直失败）
+          if (
+            reason === 'chatroomClosed' ||
+            reason === 'kicked' ||
+            code === 401 ||
+            code === 403
+          ) {
+            state.status = 'closed'
+            emitStatus('closed', String(reason))
+            return
+          }
+          scheduleReconnect(mine, String(reason))
+        },
+      })
+
+      chatroom = instance
+      state.accId = accId
+      state.chatRoomId = String(chatRoomId)
+      state.addresses = addresses
+      state.addressSource = addressSource
+
+      // 15s 仍未触发 onconnect → 视作连接超时进入重连，避免「假在线」
+      if (connectTimer) clearTimeout(connectTimer)
+      connectTimer = setTimeout(() => {
+        connectTimer = null
+        if (mine !== generation || state.status === 'connected') return
+        try {
+          instance.destroy()
+        } catch {
+          // ignore
+        }
+        scheduleReconnect(mine, 'connect timeout')
+      }, 15000)
+
+      // connect() resolve 只表示 SDK 接受了连接调用，在线状态以 onconnect 为准
+      await instance.connect()
+    } catch (error) {
+      if (mine !== generation) return
+      scheduleReconnect(mine, (error && error.message) || 'connect failed')
+    }
+  }
+
+  /**
+   * 连接聊天室。
+   *
+   * @param {{ accId: string, token: string, chatRoomId: string, nickname?: string,
+   *   avatar?: string, addresses?: string[]|string, fetchImpl?: Function }} params
+   *   `addresses` 可传上游 `addr`：只有 `chatwl*` 会被直接用（link* 被过滤），
+   *   否则从 NIM LBS 动态解析。
+   */
+  const connect = async (params) => {
+    const { accId, token, chatRoomId } = params || {}
     if (!accId || !token || !chatRoomId) {
       throw new Error('缺少 IM 凭据：需要 accId / token / chatRoomId')
     }
-
-    emitStatus('loading')
-    const Chatroom = await loadSdk()
-
-    // 旧实例的回调必须先失效，否则重连后旧房间的消息会写进新房间
-    dispose('reconnect')
-
-    const mine = ++generation
-    let addressSource = ''
-    const addresses = await resolveChatroomAddresses(explicitAddresses, {
-      fetchImpl: params.fetchImpl,
-      onSource: (source) => {
-        addressSource = source
-      },
-    })
-    if (mine !== generation) return
-    const instance = Chatroom.getInstance({
-      appKey: CHATROOM_APP_KEY,
-      account: accId,
-      token,
-      chatroomId: String(chatRoomId),
-      chatroomNick: nickname,
-      chatroomAvatar: avatar,
-      autoconnect: false,
-      chatroomAddresses: addresses,
-      secure: true,
-      binaryWebsocket: false,
-      onmsgs: (messages) => {
-        if (mine !== generation) return
-        for (const message of messages || []) {
-          if (handlers.onMessage) handlers.onMessage(message)
-        }
-      },
-    })
-
-    chatroom = instance
-    state.accId = accId
-    state.chatRoomId = String(chatRoomId)
-    state.addresses = addresses
-    state.addressSource = addressSource
-
-    await instance.connect()
-    if (mine !== generation) return
-    state.status = 'connected'
-    emitStatus('connected', {
-      chatRoomId: state.chatRoomId,
-      addresses,
-      addressSource,
-    })
-    return instance
+    lastParams = { ...params }
+    dispose('switch-room')
+    lastParams = { ...params }
+    const mine = generation
+    await open(mine)
   }
 
   return {

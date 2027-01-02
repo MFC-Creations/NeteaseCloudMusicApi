@@ -19,6 +19,36 @@
  * 这里只做数据，不碰 DOM，也不发请求。
  */
 
+/** 聊天消息里的推荐/互动歌曲卡片（历史与 IM 的 `resourceInfo` 形状一致）。 */
+const normalizeChatSong = (resource) => {
+  if (!resource || typeof resource !== 'object') return null
+  const songId = idStr(resource.resourceId || resource.songId)
+  if (!songId && !resource.title) return null
+  return {
+    songId,
+    songBizId: idStr(resource.bizId || resource.songBizId),
+    title: str(resource.title || resource.name),
+    artists: arr(resource.artistName || resource.artists).map((a) =>
+      typeof a === 'string' ? a : str(a && a.name),
+    ),
+    coverUrl: str(resource.coverUrl || resource.picUrl),
+    zanCnt: num(resource.zanCnt),
+    upCnt: num(resource.upCnt),
+  }
+}
+
+/** 从富文本高亮段的 orpheus 链接里提取「加歌」候选 songId（`addSong?songId=`）。 */
+const suggestSongIdFrom = (richText) => {
+  const parsed = parseJson(richText)
+  const list = arr(parsed && parsed.contentTextList)
+  for (const part of list) {
+    if (!part || !(part.highlighted || part.highLighted) || !part.orpheus) continue
+    const match = String(part.orpheus).match(/addSong\?songId=(\d+)/)
+    if (match) return match[1]
+  }
+  return ''
+}
+
 /** 云信 IM 房间消息类型（来自 `public/docs/im-protocol.md`）。 */
 export const IM_TYPE = {
   CHAT: 0,
@@ -49,6 +79,27 @@ const str = (value, fallback = '') => {
 
 const arr = (value) => (Array.isArray(value) ? value : [])
 
+/**
+ * 保守修复偶发的 latin1/UTF-8 乱码。
+ *
+ * 只在字符串**不含中文**、且含连续 latin1 扩展字符（`\u00a0-\u00ff`）时，
+ * 按字节用 `TextDecoder('utf-8', { fatal: true })` 严格解码；只有解码结果含中文才替换，
+ * 避免误伤正常英文或拉丁文本。
+ */
+export function fixMojibake(value) {
+  if (typeof value !== 'string' || !value) return value
+  if (/[\u4e00-\u9fff]/.test(value)) return value
+  if (!/[\u00a0-\u00ff]{2,}/.test(value)) return value
+  if (typeof TextDecoder !== 'function') return value
+  try {
+    const bytes = Uint8Array.from(value, (ch) => ch.charCodeAt(0) & 0xff)
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return /[\u4e00-\u9fff]/.test(decoded) ? decoded : value
+  } catch {
+    return value
+  }
+}
+
 const parseJson = (value) => {
   if (typeof value !== 'string') return value
   try {
@@ -56,6 +107,14 @@ const parseJson = (value) => {
   } catch {
     return null
   }
+}
+
+/** emoji 字段兼容对象 / JSON 字符串，统一返回对象或 null。 */
+const parseEmojiObject = (value) => {
+  const parsed = parseJson(value)
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed
+    : null
 }
 
 /** 15 位以上的 ID 会被 JSON.parse 舍入，统一按字符串存。 */
@@ -79,7 +138,7 @@ const markSample = (room, ctx = {}) => {
   room.playback.sampledRtt = Math.max(0, tRecv - tSend)
 }
 
-/** 两段播放是不是同一首歌：优先比 songBizId，没有再比 songId。 */
+/** 两段播放是不是同一首歌：两侧都有 songBizId 才比 bizId，否则退回 songId。 */
 const sameSong = (a, b) => {
   if (!a || !b) return false
   const aBiz = String(a.songBizId || '')
@@ -90,33 +149,76 @@ const sameSong = (a, b) => {
   return aId !== '' && aId === bId
 }
 
+/** 本次采样的往返中点（没给 tSend 时返回 0，表示不做采样时刻比较）。 */
+const sampleMidpoint = (ctx = {}) => {
+  if (!ctx.tSend) return 0
+  const tSend = num(ctx.tSend)
+  const tRecv = num(ctx.tRecv || tSend)
+  return tSend + Math.max(0, tRecv - tSend) / 2
+}
+
 /**
- * 播放采样准入：**旧版本 / 旧采样 / 同曲倒退** 一律忽略。
- *
- * - 版本更旧 → 整块忽略（旧帧会把进度倒拉回去）；
- * - 同一首歌但 playedTime 变小 → 忽略（心跳乱序时很常见）；
- * - 换成别的歌 → 接受（新歌的进度本来就比旧歌小）。
+ * 播放采样准入判定（纯函数）：
+ * - `whole=false`：整块忽略（版本更旧，或同版本但采样时刻更旧——例如乱序到达的 status/heartbeat）；
+ * - `progress=false`：只忽略 playedTime 回退，版本/赞数等非进度字段仍可更新；
+ * - 同一 bizId（缺 bizId 时同 songId）默认只前进不后退（`policy.noRewind` 可关）。
  */
-const acceptPlayback = (room, incoming) => {
+const playbackAcceptance = (room, incoming, ctx = {}) => {
   const cur = room.playback
+  const versionHigher =
+    incoming.version !== undefined && incoming.version > cur.version
   if (
     incoming.version !== undefined &&
     cur.version &&
     incoming.version < cur.version
   ) {
-    return false
+    return { whole: false, progress: false }
   }
-  if (!room.playback.policy.noRewind) return true
-  const same = sameSong(cur.song, incoming.song)
-  if (
-    same &&
+  if (cur.policy.orderBySample !== false) {
+    const mid = sampleMidpoint(ctx)
+    const curMid = cur.sampledAt
+      ? cur.sampledAt + (cur.sampledRtt || 0) / 2
+      : 0
+    if (mid && curMid && !versionHigher && mid < curMid) {
+      return { whole: false, progress: false }
+    }
+  }
+  const progressBackward =
+    cur.policy.noRewind !== false &&
+    sameSong(cur.song, incoming.song) &&
     incoming.playedTime !== undefined &&
-    cur.playedTime !== undefined &&
     incoming.playedTime < cur.playedTime
-  ) {
+  return { whole: true, progress: !progressBackward }
+}
+
+/** 换歌时同时清掉上一首的 songMeta（防止旧封面/歌名挂在新歌上）。 */
+const setPlaybackSong = (room, song) => {
+  if (!song) return false
+  if (sameSong(room.playback.song, song) &&
+      String(room.playback.song?.songId || '') === String(song.songId || '')) {
+    room.playback.song = { ...room.playback.song, ...song }
     return false
   }
+  room.playback.song = song
+  room.playback.songMeta = null
+  room.meta.flags.songMetaMissing = true
   return true
+}
+
+/** 按当前曲的 songRcmdUid 重算「正在一起听 XX 推荐的歌」（换歌后不等下一次 status）。 */
+const recomputeCurrentText = (room) => {
+  if (!room.texts.currentTemplate || !room.texts.currentTemplate.includes('%s')) return
+  const song = room.playback.song
+  if (!song) return
+  const rcmdUid = idStr(song.rcmdUid || song.songRcmdUid)
+  const member = rcmdUid
+    ? room.members.list.find((m) => m.uid === rcmdUid)
+    : null
+  const queueItem = rcmdUid
+    ? room.queue.items.find((q) => q.rcmdUid === rcmdUid)
+    : null
+  const name = member?.nickname || queueItem?.nickname || ''
+  if (name) room.texts.current = str(room.texts.currentTemplate).replace('%s', name)
 }
 
 const setIf = (target, key, value) => {
@@ -161,14 +263,15 @@ export function createRoom(init = {}) {
       waitSongCount: 0,
       version: 0, // roomPlaySongInfo.version，单调递增
       nextSongs: [], // 快照里的前 4 首预览，不是全量队列
-      policy: { noRewind: true }, // 同曲进度只前进不后退
+      policy: { noRewind: true, orderBySample: true }, // 同曲防倒退 + 采样时刻排序
     },
 
     // ── 集合 ────────────────────────────────────────────────
     queue: { items: [], cursor: '', more: false, complete: false },
     played: { items: [], cursor: '', more: false, complete: false },
     members: { onlineCount: 0, total: 0, list: [], complete: false },
-    chat: { messages: [], complete: false },
+    chat: { messages: [], cursor: '', more: false, complete: false },
+    pinnedMessage: null,
 
     // ── 权限与冷却 ──────────────────────────────────────────
     permissions: {
@@ -180,7 +283,7 @@ export function createRoom(init = {}) {
     cooldown: { remaining: 0, sampledAt: 0 },
 
     // ── 房间文案（上游给的是带 %s 的模板） ───────────────────
-    texts: { current: '', next: '' },
+    texts: { current: '', next: '', currentTemplate: '', nextTemplate: '' },
 
     // ── 匹配事件 ────────────────────────────────────────────
     match: null,
@@ -311,19 +414,31 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
   // 播放
   const incomingVersion = num(play.version)
   const incomingSong = normalizeSong(play.playSong)
-  const accepted = acceptPlayback(room, {
-    version: incomingVersion,
-    playedTime: num(play.playedTime),
-    song: incomingSong,
-  })
-  if (!accepted) {
-    skipped.push('playback(样本过期或倒退)')
+  const decision = playbackAcceptance(
+    room,
+    {
+      version: play.version !== undefined ? incomingVersion : undefined,
+      playedTime: play.playedTime !== undefined ? num(play.playedTime) : undefined,
+      song: incomingSong,
+    },
+    ctx,
+  )
+  if (!decision.whole) {
+    skipped.push('playback(样本过期或版本落后)')
   } else {
-    const song = normalizeSong(play.playSong)
-    if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
-    if (setIf(room.playback, 'playedTime', num(play.playedTime))) {
-      markSample(room, ctx)
+    if (setPlaybackSong(room, incomingSong)) {
+      changed.push('playback.song')
+      recomputeCurrentText(room)
+    }
+    if (
+      decision.progress &&
+      play.playedTime !== undefined &&
+      setIf(room.playback, 'playedTime', num(play.playedTime))
+    ) {
       changed.push('playback.playedTime')
+    }
+    if (decision.progress && play.playedTime !== undefined) {
+      markSample(room, ctx)
     }
     if (setIf(room.playback, 'songDuration', num(play.songDuration))) {
       changed.push('playback.songDuration')
@@ -367,11 +482,23 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
     changed.push('playback.aggVersion')
   }
 
-  // 房间文案
-  const currentText = resolveText(agg.text, agg.playingSongRcmd)
-  const nextText = resolveText(agg.nextText, agg.nextSongRcmd)
-  if (setIf(room.texts, 'current', currentText)) changed.push('texts.current')
-  if (setIf(room.texts, 'next', nextText)) changed.push('texts.next')
+  // 房间文案（保留模板；当前曲换歌时按当前曲推荐人重算，避免旧 status 把推荐人写回上一首）
+  if (agg.text !== undefined) {
+    setIf(room.texts, 'currentTemplate', str(agg.text))
+    const bizMatches =
+      !agg.currentSongBizId ||
+      !room.playback.song?.songBizId ||
+      String(agg.currentSongBizId) === String(room.playback.song.songBizId)
+    if (decision.whole && bizMatches) {
+      const currentText = resolveText(agg.text, agg.playingSongRcmd)
+      if (setIf(room.texts, 'current', currentText)) changed.push('texts.current')
+    }
+  }
+  if (agg.nextText !== undefined) {
+    setIf(room.texts, 'nextTemplate', str(agg.nextText))
+    const nextText = resolveText(agg.nextText, agg.nextSongRcmd)
+    if (setIf(room.texts, 'next', nextText)) changed.push('texts.next')
+  }
 
   // 标签
   const tags = arr(snapshot.roomTagList).map((tag) => str(tag)).filter(Boolean)
@@ -509,19 +636,30 @@ export function applyHeartbeat(room, body, ctx = {}) {
   const info = data.roomInfoDTO || {}
   const incomingVersion = num(play.version)
   const incomingSong = normalizeSong(play.playSong)
-  const accepted = acceptPlayback(room, {
-    version: incomingVersion,
-    playedTime: num(play.playedTime),
-    song: incomingSong,
-  })
+  const decision = playbackAcceptance(
+    room,
+    {
+      version: play.version !== undefined ? incomingVersion : undefined,
+      playedTime: play.playedTime !== undefined ? num(play.playedTime) : undefined,
+      song: incomingSong,
+    },
+    ctx,
+  )
 
-  if (!accepted) {
-    skipped.push('playback(样本过期或倒退)')
+  if (!decision.whole) {
+    skipped.push('playback(样本过期或版本落后)')
   } else {
-    const song = normalizeSong(play.playSong)
-    if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
-    if (setIf(room.playback, 'playedTime', num(play.playedTime))) {
-      changed.push('playback.playedTime')
+    if (setPlaybackSong(room, incomingSong)) {
+      changed.push('playback.song')
+      recomputeCurrentText(room)
+    }
+    // playedTime 更新（含数值没变的新鲜心跳）都要刷新采样时刻，
+    // 否则 align 会拿旧 sampledAt 把 playedTime 重复外推。
+    if (decision.progress && play.playedTime !== undefined) {
+      if (setIf(room.playback, 'playedTime', num(play.playedTime))) {
+        changed.push('playback.playedTime')
+      }
+      markSample(room, ctx)
     }
     if (setIf(room.playback, 'songDuration', num(play.songDuration))) {
       changed.push('playback.songDuration')
@@ -592,18 +730,33 @@ export function applyQueue(room, body, ctx = {}) {
         rcmdUid: idStr(entry.rcmdUid),
         nickname: str(entry.nickname),
         liked: Boolean(entry.liked),
+        uped: Boolean(entry.uped),
+        selfRcmd: Boolean(entry.selfRcmd),
+        rcmdType: entry.rcmdType === undefined ? null : num(entry.rcmdType),
         playing: entry.playing === null || entry.playing === undefined ? null : entry.playing,
       }
     })
     .filter((item) => item.songId || item.bizId)
 
-  room.queue.items = items
-  room.queue.complete = true
-  room.meta.flags.queuePartial = false
+  const page = data.page || {}
+  if (ctx.append && room.queue.items.length) {
+    const seen = new Set(room.queue.items.map((item) => item.bizId || `id:${item.songId}`))
+    for (const item of items) {
+      const key = item.bizId || `id:${item.songId}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        room.queue.items.push(item)
+      }
+    }
+    room.queue.complete = page.more === undefined ? false : !page.more
+  } else {
+    room.queue.items = items
+    room.queue.complete = page.more === undefined ? true : !page.more
+  }
+  room.meta.flags.queuePartial = !room.queue.complete
   changed.push('queue.items')
 
-  const page = data.page || {}
-  if (setIf(room.queue, 'cursor', str(page.cursor))) changed.push('queue.cursor')
+  if (setIf(room.queue, 'cursor', str(page.cursor || ''))) changed.push('queue.cursor')
   if (setIf(room.queue, 'more', Boolean(page.more))) changed.push('queue.more')
 
   // 队列响应里也带 roomTagList，比快照里的全
@@ -720,6 +873,7 @@ export function applyPlayedSongs(room, body, ctx = {}) {
 export function applyChatHistory(room, body, ctx = {}) {
   const changed = []
   const data = (body && body.data) || {}
+  const page = data.page || {}
   const records = arr(data.records || data.messages || data.list)
 
   const messages = records
@@ -734,40 +888,77 @@ export function applyChatHistory(room, body, ctx = {}) {
         parseJson(record.content) ||
         parseJson(record.msgBody) ||
         record
-      return {
-        // 实测字段：sendUid / sendTime / interactType；msgId 与 messageId 常为 null
-        id: idStr(
-          record.msgId || record.messageId || record.id || record.serverSeq,
-        ),
-        seq: num(record.serverSeq),
-        uid: idStr(record.sendUid || record.uid || record.userId),
-        nickname: str(record.nickname),
-        // `type` 是 IM 帧类型（聊天帧恒为 0），`msgType` 才是官方消息类型
-        // （0=NORMAL / 1=INTERACT / 2=RCMDSONG / 3=GENERAL）
-        type: IM_TYPE.CHAT,
-        msgType: num(record.msgType !== undefined ? record.msgType : ext.type),
-        interactType: num(record.interactType),
-        text: str(
+      const uid = idStr(record.sendUid || record.uid || record.userId)
+      const msgType = num(
+        record.msgType !== undefined ? record.msgType : ext.msgType,
+      )
+      const emoji =
+        parseEmojiObject(record.emoji) ||
+        parseEmojiObject(clientExt.emoji) ||
+        parseEmojiObject(ext.emoji)
+      const text = fixMojibake(
+        str(
           chatBody.text ||
             record.text ||
             ext.text ||
             record.mainStateText ||
             chatBody.mainStateText,
         ),
+      )
+      return {
+        // 顶层 msgId/messageId 实测恒为 null；普通聊天的消息号在 serverExt.msgId（与 IM 同源）
+        id: idStr(
+          record.msgId ||
+            record.messageId ||
+            ext.msgId ||
+            clientExt.msgId ||
+            record.id ||
+            '',
+        ),
+        seq: num(record.serverSeq),
+        uid,
+        nickname: fixMojibake(str(record.nickname)),
+        avatarUrl: str(record.avatarUrl),
+        // `type` 是 IM 帧类型（聊天帧恒为 0），`msgType` 才是官方消息类型
+        // （0=NORMAL / 1=INTERACT / 2=RCMDSONG / 3=GENERAL）
+        type: IM_TYPE.CHAT,
+        msgType,
+        interactType: num(record.interactType),
+        text,
         mainStateText: str(record.mainStateText || chatBody.mainStateText),
         mainStateUids: arr(record.mainStateUids || chatBody.mainStateUids).map(
           idStr,
         ),
         msgRichText: chatBody.msgRichText || record.msgRichText || null,
-        emoji: record.emoji || clientExt.emoji || ext.emoji || null,
+        emoji,
+        song: normalizeChatSong(record.resourceInfo),
+        suggestSongId: suggestSongIdFrom(chatBody.msgRichText || record.msgRichText),
+        // 对齐官方展示边界：只有无发送者的提示或 msgType=1 互动才居中当系统提示
+        system: !uid || msgType === 1,
         onlyCanSeeUserIds: arr(record.onlyCanSeeUserIds).map(idStr),
         ts: num(record.sendTime || record.createTime || record.ts),
       }
     })
     .filter((message) => message.id || message.text || message.emoji)
 
-  room.chat.messages = mergeChat(messages, room.chat.messages)
+  room.chat.messages = mergeChat(room.chat.messages, messages)
   room.chat.complete = true
+  if (data.pinnedMessage !== undefined) {
+    const pin = parseJson(data.pinnedMessage)
+    room.pinnedMessage = pin
+      ? {
+          text: fixMojibake(str(pin.imChatRoomMsgBody?.text || pin.text)),
+          nickname: fixMojibake(str(pin.nickname)),
+          uid: idStr(pin.sendUid || pin.uid),
+          emoji: pin.emoji || null,
+          song: normalizeChatSong(pin.resourceInfo),
+          ts: num(pin.sendTime),
+        }
+      : null
+    changed.push('pinnedMessage')
+  }
+  if (setIf(room.chat, 'cursor', str(page.cursor || ''))) changed.push('chat.cursor')
+  if (setIf(room.chat, 'more', Boolean(page.more))) changed.push('chat.more')
   changed.push('chat.messages')
 
   markSource(room, 'chat', ctx.source || 'match/msg/history', ctx)
@@ -788,9 +979,19 @@ const chatSignature = (message) => {
 }
 
 const sameChatMessage = (a, b) => {
-  if (a.id && b.id && a.id === b.id) return true
+  // 双方都有主键时只按主键相等判定（防止同一人短时间内发两条相同文本被误合并）
+  if (a.id && b.id) return a.id === b.id
   if (chatSignature(a) !== chatSignature(b)) return false
-  return Math.abs((a.ts || 0) - (b.ts || 0)) <= 2000
+  return Math.abs((a.ts || 0) - (b.ts || 0)) <= 3000
+}
+
+/** 本地乐观消息与真实回声匹配（同发送人 + 同正文/贴纸 + 30s 内）。 */
+const sameLocalEcho = (local, real) => {
+  if (!local.pending) return false
+  if (real.pending) return false
+  if (local.uid && real.uid && local.uid !== real.uid) return false
+  if (chatSignature(local) !== chatSignature(real)) return false
+  return Math.abs((local.ts || 0) - (real.ts || 0)) <= 30000
 }
 
 /**
@@ -816,23 +1017,76 @@ export function resolveChatText(message, selfUid) {
   return message.text || message.mainStateText || ''
 }
 
-const mergeChat = (incoming, current) => {
+const mergeChat = (current, incoming) => {
   const merged = [...current]
   for (const message of incoming) {
+    // 本地乐观消息收到真实回声 → 用真实消息替换（去掉 pending）
+    const localIndex = merged.findIndex((item) =>
+      sameLocalEcho(item, message),
+    )
+    if (localIndex >= 0) {
+      merged[localIndex] = { ...message, pending: false }
+      continue
+    }
     const index = merged.findIndex((item) => sameChatMessage(item, message))
     if (index >= 0) {
       const previous = merged[index]
-      // 合并两条路的字段；id 优先保留已有的非空值
+      // 保留已有的字段补充（例如 IM 没有、历史才有的 song 卡片）
       merged[index] = {
         ...previous,
-        ...message,
+        ...Object.fromEntries(
+          Object.entries(message).filter(
+            ([, value]) => value !== undefined && value !== null && value !== '',
+          ),
+        ),
         id: previous.id || message.id || '',
+        emoji: message.emoji || previous.emoji || null,
+        song: message.song || previous.song || null,
       }
     } else {
       merged.push(message)
     }
   }
   return merged.sort((a, b) => (a.ts || 0) - (b.ts || 0))
+}
+
+/** 本地乐观消息先上屏（`store.apply('localChat', { message })`）。 */
+export function applyLocalChat(room, message, ctx = {}) {
+  if (!message) return { changed: [], skipped: ['localChat(空)'] }
+  const item = {
+    id: idStr(message.id || `local_${ctx.now || Date.now()}`),
+    seq: 0,
+    uid: idStr(message.uid),
+    nickname: str(message.nickname),
+    avatarUrl: str(message.avatarUrl),
+    type: IM_TYPE.CHAT,
+    msgType: num(message.msgType),
+    interactType: num(message.interactType),
+    text: str(message.text),
+    mainStateText: '',
+    mainStateUids: [],
+    emoji: message.emoji || null,
+    song: message.song || null,
+    system: false,
+    onlyCanSeeUserIds: [],
+    ts: num(message.ts || ctx.now || Date.now()),
+    pending: true,
+  }
+  room.chat.messages = mergeChat(room.chat.messages, [item])
+  return { changed: ['chat.messages'], skipped: [] }
+}
+
+/** 发送失败撤回本地乐观消息。 */
+export function removeLocalChat(room, id, ctx = {}) {
+  const target = idStr(id)
+  const before = room.chat.messages.length
+  room.chat.messages = room.chat.messages.filter((m) => m.id !== target)
+  return {
+    changed:
+      room.chat.messages.length !== before ? ['chat.messages'] : [],
+    skipped: room.chat.messages.length === before ? ['localChatRemove(未找到)'] : [],
+    ctx,
+  }
 }
 
 /**
@@ -850,12 +1104,13 @@ export function applyImMessage(room, message, ctx = {}) {
   const skipped = []
   if (!message) return { changed, skipped }
 
-  const custom = parseJson(message.custom) || {}
-  const clientExt = parseJson(custom.clientExt) || {}
-  const outer = parseJson(custom.serverExt || custom.server || custom) || {}
+  const custom = parseJson(fixMojibake(message.custom)) || {}
+  const clientExt = parseJson(fixMojibake(custom.clientExt)) || {}
+  const outer =
+    parseJson(fixMojibake(custom.serverExt || custom.server || '')) || custom
   // 业务载荷在 `serverExt.content` 里（实测是对象，协议文档说是 JSON 字符串，
   // 两种都认）；没有 content 时就是平铺在 serverExt 上。
-  const payload = parseJson(outer.content) || outer
+  const payload = parseJson(fixMojibake(outer.content)) || outer
   const type = num(outer.type !== undefined ? outer.type : payload.type)
 
   // 房间校验：别的房间的消息直接丢弃
@@ -874,72 +1129,74 @@ export function applyImMessage(room, message, ctx = {}) {
       // - 互动消息（点赞/加歌）：正文在 serverExt.imChatRoomMsgBody.text，
       //   serverExt.msgType=1|2、interactType 说明是哪种互动
       // - 表情消息：serverExt.emoji 有值
-      const chatBody = parseJson(payload.imChatRoomMsgBody) || {}
-      const resource = payload.resourceInfo || null
+      const rawChatBody =
+        outer.imChatRoomMsgBody || payload.imChatRoomMsgBody
+      const chatBody = parseJson(fixMojibake(rawChatBody)) || {}
+      const msgType = num(outer.msgType !== undefined ? outer.msgType : payload.msgType)
+      const emoji =
+        parseEmojiObject(payload.emoji) ||
+        parseEmojiObject(clientExt.emoji) ||
+        parseEmojiObject(outer.emoji) ||
+        parseEmojiObject(chatBody.emoji)
+      // serverExt.msgId 与历史里的 serverExt.msgId 同源（优先于随机 idClient）
+      const serverMsgId =
+        outer.msgId || payload.msgId || chatBody.msgId || ''
+      const uid = idStr(
+        message.from || outer.userId || payload.operateSendUid || custom.from,
+      )
       const chat = {
-        id: idStr(message.msgId || message.id || message.idClient),
-        seq: num(payload.serverSeq),
-        uid: idStr(
-          message.from || payload.userId || payload.operateSendUid || custom.from,
-        ),
-        nickname: str(payload.nickname),
+        id: idStr(serverMsgId || message.msgId || message.id || message.idClient),
+        seq: num(payload.serverSeq || outer.serverSeq),
+        uid,
+        nickname: fixMojibake(str(outer.nickname || payload.nickname)),
+        avatarUrl: str(outer.avatarUrl || payload.avatarUrl),
         type: IM_TYPE.CHAT,
-        msgType: num(payload.msgType),
-        interactType: num(payload.interactType),
-        text: str(message.text).trim() || str(chatBody.text),
-        mainStateText: str(
-          (payload.imChatRoomMsgBody &&
-            payload.imChatRoomMsgBody.mainStateText) ||
-            chatBody.mainStateText,
-        ),
-        mainStateUids: arr(
-          (payload.imChatRoomMsgBody &&
-            payload.imChatRoomMsgBody.mainStateUids) ||
-            chatBody.mainStateUids,
-        ).map(idStr),
+        msgType,
+        interactType: num(outer.interactType !== undefined ? outer.interactType : payload.interactType),
+        // 顶层 text 为空格时不能覆盖 chatBody.text；贴纸占位文案在 UI 层处理
+        text:
+          fixMojibake(str(message.text).trim()) ||
+          fixMojibake(str(chatBody.text)) ||
+          fixMojibake(str(payload.text)),
+        mainStateText: str(chatBody.mainStateText),
+        mainStateUids: arr(chatBody.mainStateUids).map(idStr),
         msgRichText: chatBody.msgRichText || null,
-        emoji: payload.emoji || clientExt.emoji || null,
-        song: resource
-          ? {
-              songId: idStr(resource.resourceId),
-              songBizId: idStr(resource.bizId),
-              title: str(resource.title),
-              artists: arr(resource.artistName).map((a) => str(a)),
-              coverUrl: str(resource.coverUrl),
-              zanCnt: num(resource.zanCnt),
-              upCnt: num(resource.upCnt),
-            }
-          : null,
+        emoji,
+        song: normalizeChatSong(payload.resourceInfo || outer.resourceInfo),
+        suggestSongId: suggestSongIdFrom(chatBody.msgRichText),
+        system: !uid || msgType === 1,
         onlyCanSeeUserIds: arr(payload.onlyCanSeeUserIds).map(idStr),
         ts: num(message.time || ctx.now),
       }
-      room.chat.messages = mergeChat([chat], room.chat.messages)
+      room.chat.messages = mergeChat(room.chat.messages, [chat])
       changed.push('chat.messages')
       break
     }
     case IM_TYPE.PLAYBACK: {
       const song = normalizeSong(payload.playSong)
-      const accepted = acceptPlayback(room, {
-        version: payload.version === undefined ? undefined : num(payload.version),
-        playedTime:
-          payload.playedTime === undefined
-            ? undefined
-            : num(payload.playedTime),
-        song,
-      })
-      if (!accepted) {
-        // 旧帧整块忽略：否则旧采样会把进度倒拉回去
-        skipped.push('playback(样本过期或倒退)')
+      const decision = playbackAcceptance(
+        room,
+        {
+          version: payload.version === undefined ? undefined : num(payload.version),
+          playedTime:
+            payload.playedTime === undefined ? undefined : num(payload.playedTime),
+          song,
+        },
+        ctx,
+      )
+      if (!decision.whole) {
+        skipped.push('playback(样本过期或版本落后)')
         break
       }
-      if (song && setIf(room.playback, 'song', song)) {
+      if (setPlaybackSong(room, song)) {
         changed.push('playback.song')
+        recomputeCurrentText(room)
       }
       if (payload.version !== undefined) {
         room.playback.version = num(payload.version)
         changed.push('playback.version')
       }
-      if (payload.playedTime !== undefined) {
+      if (decision.progress && payload.playedTime !== undefined) {
         room.playback.playedTime = num(payload.playedTime)
         markSample(room, ctx)
         changed.push('playback.playedTime')
@@ -988,11 +1245,18 @@ export function applyImMessage(room, message, ctx = {}) {
         changed.push('members.onlineCount')
       }
       if (payload.text !== undefined) {
-        const text = resolveText(
-          str(payload.text),
-          payload.playingSongRcmd,
-        )
-        if (setIf(room.texts, 'current', text)) changed.push('texts.current')
+        const bizMatches =
+          !payload.currentSongBizId ||
+          !room.playback.song?.songBizId ||
+          String(payload.currentSongBizId) === String(room.playback.song.songBizId)
+        if (bizMatches) {
+          const text = resolveText(
+            str(payload.text),
+            payload.playingSongRcmd,
+          )
+          if (setIf(room.texts, 'current', text)) changed.push('texts.current')
+        }
+        recomputeCurrentText(room)
       }
       if (payload.nextText !== undefined) {
         const text = resolveText(str(payload.nextText), payload.nextSongRcmd)
@@ -1018,18 +1282,31 @@ export function applyImMessage(room, message, ctx = {}) {
       //                 playedTime, version, opUid, operateType}
       const bizId = idStr(payload.songBizId || payload.bizId)
       const current = room.playback.song
-      if (current && current.songBizId === bizId) {
+      if (
+        current &&
+        (current.songBizId === bizId ||
+          (!bizId && String(current.songId || '') === String(payload.songId || '')))
+      ) {
         if (payload.zanCnt !== undefined) {
           room.playback.zanCnt = num(payload.zanCnt)
           changed.push('playback.zanCnt')
         }
-        if (payload.playedTime !== undefined) {
-          room.playback.playedTime = num(payload.playedTime)
-          changed.push('playback.playedTime')
-        }
-        if (payload.version !== undefined) {
+        // 30008 也可能乱序：version 更旧的不能覆盖，playedTime 不能倒退
+        if (
+          payload.version !== undefined &&
+          num(payload.version) >= room.playback.version
+        ) {
           room.playback.version = num(payload.version)
           changed.push('playback.version')
+        }
+        if (
+          payload.playedTime !== undefined &&
+          (room.playback.policy.noRewind === false ||
+            num(payload.playedTime) >= room.playback.playedTime)
+        ) {
+          room.playback.playedTime = num(payload.playedTime)
+          markSample(room, ctx)
+          changed.push('playback.playedTime')
         }
       }
       const item = room.queue.items.find((entry) => entry.bizId === bizId)
@@ -1114,6 +1391,14 @@ export function applyMatchEvent(room, event, ctx = {}) {
 export function applySongMeta(room, meta, ctx = {}) {
   const changed = []
   if (!meta) return { changed, skipped: [] }
+  // 迟到的上一首 /song/detail 响应直接丢弃（ctx.songId 由调用方传入）
+  if (
+    ctx.songId &&
+    room.playback.song &&
+    String(room.playback.song.songId || '') !== String(ctx.songId)
+  ) {
+    return { changed, skipped: ['songMeta(响应属于旧歌，已忽略)'] }
+  }
   // 兼容两种形状：归一化的 {title, artists, album, coverUrl, duration}
   // 与 /song/detail(v3) 的 {name, ar[], al{}, dt}
   const artists = arr(meta.artists || meta.ar || meta.artist).map((artist) =>
@@ -1174,14 +1459,23 @@ export function selectView(room, now = Date.now()) {
   // 服务端进度是在请求往返途中采到的，用**往返中点**当采样时刻来外推：
   //   目标 = playedTime + (now - t_send) - RTT/2
   const sampledAt = play.sampledAt || 0
-  const elapsedMs = sampledAt ? Math.max(0, now - sampledAt) : 0
-  const rttHalf = (play.sampledRtt || 0) / 2
+  const rawElapsed = sampledAt ? Math.max(0, now - sampledAt) : 0
+  // 采样超过 15s 不再线性外推（房间可能已停推或页面进过后台）
+  const elapsedMs = rawElapsed <= 15000 ? rawElapsed : 0
+  const rttHalf = rawElapsed <= 15000 ? (play.sampledRtt || 0) / 2 : 0
   const estimated = play.playedTime + elapsedMs - rttHalf
   const playedTime = Math.min(
     estimated,
     play.songDuration ? play.songDuration : estimated,
   )
   const current = play.song
+  // 在还没拿到 /song/detail 之前，先用全量队列里同曲的标题/封面兜底
+  const queueMatch = current
+    ? room.queue.items.find((item) => {
+        if (current.songBizId && item.bizId) return item.bizId === current.songBizId
+        return current.songId && item.songId === current.songId
+      })
+    : null
   const queue = room.queue.items.filter((item) => {
     if (!current) return true
     // 旁观模式只有 songId（没有 songBizId），两个都比一下
@@ -1205,9 +1499,11 @@ export function selectView(room, now = Date.now()) {
     nowPlaying: {
       songId: current ? current.songId : '',
       songBizId: current ? current.songBizId : '',
-      title: play.songMeta ? play.songMeta.title : '',
-      artists: play.songMeta ? play.songMeta.artists : [],
-      coverUrl: play.songMeta ? play.songMeta.coverUrl : '',
+      title: play.songMeta?.title || queueMatch?.title || '',
+      artists: play.songMeta?.artists?.length
+        ? play.songMeta.artists
+        : queueMatch?.artists || [],
+      coverUrl: play.songMeta?.coverUrl || queueMatch?.coverUrl || '',
       playedTime,
       playedTimeSampled: play.playedTime,
       songDuration: play.songDuration,
@@ -1221,6 +1517,8 @@ export function selectView(room, now = Date.now()) {
     },
     queue,
     queueComplete: room.queue.complete,
+    queueCursor: room.queue.cursor,
+    queueMore: room.queue.more,
     queuePreview: play.nextSongs,
     played: room.played.items,
     playedComplete: room.played.complete,
@@ -1230,6 +1528,9 @@ export function selectView(room, now = Date.now()) {
     totalCount: room.members.total,
     chat: room.chat.messages,
     chatComplete: room.chat.complete,
+    chatCursor: room.chat.cursor,
+    chatMore: room.chat.more,
+    pinnedMessage: room.pinnedMessage,
     tags: room.tags,
     permissions: room.permissions,
     cooldown: room.cooldown,

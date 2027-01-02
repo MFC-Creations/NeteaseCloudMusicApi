@@ -9,6 +9,12 @@
 
 export const state = {
   cookie: '',
+  /**
+   * 可选的自定义 transport（离线活房间模拟器用）：
+   * `async (routeWithoutSlash, params, timing) => responseBody`。
+   * 设置后 `get()` 直接走它，页面其余 `api.*` 调用与模型层完全不用改。
+   */
+  transport: null,
 }
 
 /**
@@ -51,6 +57,14 @@ function auth(params) {
  * @param {{sentAt?: number, recvAt?: number}} [timing] 传入后会被填上服务端往返时刻
  */
 export async function get(path, params = {}, timing) {
+  if (typeof state.transport === 'function') {
+    const body = await state.transport(
+      String(path).replace(/^\/+/, ''),
+      params,
+      timing,
+    )
+    return ensureOk(body)
+  }
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(auth(params))) {
     if (value === undefined || value === null || value === '') continue
@@ -127,10 +141,38 @@ export const msgHistory = (roomId, options = {}, timing) =>
     timing,
   )
 
+// 已播列表只有 match 路由（fork 没有 special/played/song/list 模块）
 export const playedSongList = (roomId, options = {}) =>
-  get('/listentogether/multi/match/played/song/list', { roomId, ...options })
+  get('/listentogether/multi/match/played/song/list', {
+    roomId,
+    ...options,
+  })
 
 export const songDetail = (ids) => get('/song/detail', { ids })
+
+/** 歌词（LRC）：返回顶层 `lrc.lyric` / `tlyric.lyric`（部分老歌曲走 `/lyric`）。 */
+export const lyricNew = (id) => get('/lyric/new', { id })
+
+// ── 选歌面板配套（全在 fork 根路径路由下）────────────────────
+/** 搜索歌曲：用 `/cloudsearch`（旧 `/search` 的 album 只有 picId 没有 picUrl）。 */
+export const cloudSearch = (keywords, offset = 0, limit = 20) =>
+  get('/cloudsearch', { keywords, type: 1, limit, offset })
+
+/** 用户歌单：返回顶层 `playlist` 数组 + `more`。 */
+export const userPlaylist = (uid, limit = 30, offset = 0) =>
+  get('/user/playlist', { uid, limit, offset })
+
+/** 歌单曲目分页：参数名是 `id`，返回顶层 `songs`（v3 `ar/al` 形状）。 */
+export const playlistTracks = (id, limit = 30, offset = 0) =>
+  get('/playlist/track/all', { id, limit, offset })
+
+/** 一起听选歌推荐：`data` 是裸数组 `{ songData, rcmdTag, alg, score }`。 */
+export const playlistSongRcmd = (playlistId, roomId) =>
+  get('/listentogether/multi/playlist/song/rcmd', { playlistId, roomId })
+
+// ── 红心喜欢（账号级 `/song/like`，注意 `/like` 是电台喜欢！）──
+export const songLike = (id, like = true) => get('/song/like', { id, like })
+export const likedList = (uid) => get('/likelist', { uid })
 
 /**
  * 取音频直链。

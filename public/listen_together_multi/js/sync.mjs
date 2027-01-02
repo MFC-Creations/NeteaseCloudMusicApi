@@ -84,16 +84,30 @@ export function needHardSeek({
 
 /**
  * 「下一首」预测：以服务端的队列为准。
+ * 优先按 `bizId`（同一次点歌的唯一标识）定位，队列条目缺 bizId 时才退回 `songId`——
+ * 同一首歌可能被重复推荐进队列，只比 songId 会命中错位置。
  *
  * @param {Array<{songId: string}>} queue 服务端待播队列
- * @param {string} currentSongId 当前正在播的歌
+ * @param {string|{songId?: string, songBizId?: string, bizId?: string}} currentSongOrId 当前正在播的歌或 songId
  * @returns {object|null} 预测的下一首
  */
-export function predictNext(queue, currentSongId) {
+export function predictNext(queue, currentSongOrId) {
   if (!Array.isArray(queue) || !queue.length) return null
-  const current = String(currentSongId || '')
+  const currentObj =
+    currentSongOrId && typeof currentSongOrId === 'object'
+      ? currentSongOrId
+      : { songId: currentSongOrId }
+  const currentId = String(currentObj.songId || '')
+  const currentBiz = String(
+    currentObj.bizId !== undefined && currentObj.bizId !== ''
+      ? currentObj.bizId
+      : currentObj.songBizId || '',
+  )
   const index = queue.findIndex(
-    (item) => String(item.songId || '') === current,
+    (item) => {
+      if (currentBiz && item.bizId) return String(item.bizId) === currentBiz
+      return currentId !== '' && String(item.songId || '') === currentId
+    },
   )
   // 当前歌在队列里 → 取它**之后**那首；不在队列里 → 队首就是下一首
   if (index >= 0) return queue[index + 1] || null

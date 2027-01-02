@@ -26,6 +26,10 @@ export function createStore() {
   }
 
   const store = {
+    /** 调整播放准入策略（例如关掉同曲防倒退 / 采样时刻排序）。 */
+    setPlaybackPolicy(policy) {
+      room.playback.policy = { ...room.playback.policy, ...policy }
+    },
     get room() {
       return room
     },
@@ -66,6 +70,20 @@ export function createStore() {
           break
         case 'chat':
           result = model.applyChatHistory(room, payload, ctx)
+          break
+        case 'localChat':
+          result = model.applyLocalChat(
+            room,
+            payload && payload.message ? payload.message : payload,
+            ctx,
+          )
+          break
+        case 'localChatRemove':
+          result = model.removeLocalChat(
+            room,
+            payload && payload.id !== undefined ? payload.id : payload,
+            ctx,
+          )
           break
         case 'match': {
           // 轮询响应形状是 { code, data: { events: [...] } }，也兼容直接传事件数组

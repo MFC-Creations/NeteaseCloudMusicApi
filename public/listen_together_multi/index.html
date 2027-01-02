@@ -60,7 +60,12 @@
           <button data-action="match" data-write="1">进匹配池收候选</button>
         </div>
         <div class="row">
-          <button data-action="sample">离线样例</button>
+          <button data-action="sample">离线样例（静态）</button>
+          <button data-action="simRoom" title="无需账号：模拟进度推进、自动切歌与 IM 帧，可完整体验点歌/聊天/表情/歌词">
+            离线活房间（免登录）
+          </button>
+          <button data-action="simDrift" title="离线活房间专用：把模拟服务端进度人为拨快 8 秒，验证硬 seek 对齐">模拟偏差+8s</button>
+          <button data-action="openPicker" data-write="1">推荐 / 选歌</button>
           <button data-action="status">拉快照 status/get</button>
           <button data-action="heartbeat">心跳</button>
           <button data-action="queue">待播队列</button>
@@ -98,7 +103,22 @@
                 <button data-action="forceSync" id="force-sync">强制同步</button>
                 <input type="range" id="volume" min="0" max="100" value="80" />
               </div>
+              <div class="row local-seek-row">
+                <input type="range" id="seek-bar" min="0" max="1000" value="0" title="本地音频拖动跳转（跟随服务端）" />
+                <span class="meta" id="local-progress-text">--:-- / --:--</span>
+              </div>
+              <div class="row player-ops">
+                <button data-action="likeSong" data-write="1" title="operate=3 房间一起听点赞">👍 点赞</button>
+                <button data-action="heartSong" data-write="1" title="/song/like 写喜欢列表 + operate=5 房间广播">♥ 红心</button>
+                <button data-action="topCurrentSong" data-write="1" title="operate=2 顶服务端当前曲">↑ UP</button>
+                <button data-action="cutSong" data-write="1" title="operate=4 切掉服务端当前曲、播下一首">切歌</button>
+                <button data-action="openPicker" data-write="1">推荐歌曲</button>
+              </div>
             </div>
+          </div>
+          <div class="lyric-box">
+            <p class="lyric-now" id="lyric-current">（歌词随当前曲自动加载）</p>
+            <ul class="lyric-list" id="lyric-list"></ul>
           </div>
         </section>
 
@@ -128,6 +148,10 @@
           <ul class="list" id="queue-list"></ul>
           <p class="meta" id="queue-meta"></p>
           <div class="row">
+            <button data-action="queueMore" id="queue-more" hidden>加载更多</button>
+            <button data-action="openPicker" data-write="1">推荐 / 选歌</button>
+          </div>
+          <div class="row">
             <input type="text" id="add-song-id" placeholder="加歌：歌曲 id" />
             <button data-action="addSong" data-write="1">加歌</button>
           </div>
@@ -138,12 +162,20 @@
           <ul class="list" id="played-list"></ul>
           <p class="meta" id="played-meta"></p>
           <div class="row">
+            <select id="played-sort" title="已播排序（服务端 sort 参数）">
+              <option value="1">按热度</option>
+              <option value="2">按时间</option>
+            </select>
             <button data-action="played">刷新已播</button>
           </div>
         </section>
 
         <section class="block wide">
           <h3>聊天</h3>
+          <div class="pinned-bar" id="pinned-bar" hidden></div>
+          <div class="row">
+            <button data-action="chatOlder" id="chat-older" hidden>更早的消息</button>
+          </div>
           <ul class="list chat" id="chat-list"></ul>
           <p class="meta" id="chat-meta"></p>
           <div class="row">
@@ -218,6 +250,42 @@
           设计说明见 <code>public/listen_together_multi/README.md</code>
         </p>
       </footer>
+    </div>
+
+    <!-- 成员推荐详情弹层（room/user/info） -->
+    <div class="modal-backdrop" id="member-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="成员推荐详情">
+        <div class="row modal-head">
+          <h3 id="member-modal-title">成员推荐详情</h3>
+          <button data-action="closeMemberCard" class="modal-close">关闭</button>
+        </div>
+        <div id="member-modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- 选歌 / 推荐置顶面板（cloudsearch / user/playlist / playlist/track/all / playlist/song/rcmd） -->
+    <div class="modal-backdrop" id="picker-modal" hidden>
+      <div class="modal-card picker-card" role="dialog" aria-modal="true" aria-label="推荐与选歌">
+        <div class="row modal-head">
+          <h3>推荐歌曲 / 选歌</h3>
+          <button data-action="closePicker" class="modal-close">关闭</button>
+        </div>
+        <div class="row picker-tabs">
+          <button data-picker-tab="search" class="picker-tab active">搜索</button>
+          <button data-picker-tab="rcmd" class="picker-tab">歌单推荐（置顶）</button>
+          <button data-picker-tab="playlists" class="picker-tab">我的歌单</button>
+        </div>
+        <p class="meta" id="picker-api-hint"></p>
+        <div class="row" id="picker-search-row">
+          <input type="text" id="picker-keyword" placeholder="搜索歌曲（走 /cloudsearch，带专辑封面）" />
+          <button id="picker-search-btn" type="button">搜索</button>
+        </div>
+        <div id="picker-body" class="picker-body"></div>
+        <div class="row picker-foot">
+          <span class="meta" id="picker-status"></span>
+          <button id="picker-more" type="button" hidden>加载更多</button>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="./js/app.mjs"></script>

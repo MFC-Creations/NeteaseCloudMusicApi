@@ -21,6 +21,17 @@ import {
   toSendEmoji,
 } from './emoji.mjs'
 import { DOUDUO_EMOJI_IDS, EMOJI_EMOJI_IDS } from './emoji-text.mjs'
+import { createDemoRoom, LISTEN_STICKERS } from './offline-sim.mjs'
+import { morph } from './morph.mjs'
+import { parseLrc, activeLine } from './lyrics.mjs'
+import { resolveSongOpTarget, SONG_OPERATE } from './song-op.mjs'
+import {
+  normalizeAddSong,
+  normalizeRcmdList,
+  mergeRcmdWithTracks,
+} from './picker-songs.mjs'
+import { normalizeMemberInfo } from './member-card.mjs'
+import { imgUrl } from './media.mjs'
 
 const store = createStore()
 
@@ -36,6 +47,29 @@ const state = {
   loginRequired: false,
   auth: { loggedIn: false, anonymous: false, uid: '' },
   metaSongId: '', // 已经补过歌名的 songId
+  offlineSim: false, // 离线活房间模拟器模式（免登录、不碰真实账号）
+  playedSort: 1, // 已播排序：1=热度 2=时间
+  lyrics: { songId: '', lines: [], index: -1, renderedSongId: '', status: '' },
+  memberCard: { open: false, loading: false, error: '', info: null },
+  picker: {
+    open: false,
+    tab: 'search', // search | rcmd | playlists
+    keyword: '',
+    songs: [],
+    playlists: [],
+    playlistsLoaded: false,
+    rcmdPlaylistId: '',
+    rcmdPlaylistName: '',
+    tracks: [],
+    rcmdSongs: [],
+    offset: 0,
+    hasMore: false,
+    loading: false,
+    error: '',
+    status: '',
+    privileges: null,
+    token: 0,
+  },
   // 邀请链接：?invite=<roomId>&inviterUid=<uid>
   invite: { roomId: '', inviterUid: '' },
   // 写操作分层：默认只读。开启后才对「自己的房间」做写操作；
@@ -97,11 +131,27 @@ const $ = (id) => document.getElementById(id)
 const record = []
 
 // 本地播放器：本地列表播放 + 服务端进度硬 seek 对齐（算法见 sync.mjs）
-const player = createPlayer({
-  api,
-  onLog: (message, kind) => log(message, kind),
-  onState: () => renderPlayer(),
-})
+// virtual=true 给离线活房间模拟器用（虚拟时钟，不依赖音频解码/出声）。
+function makePlayer(virtual = false) {
+  return createPlayer({
+    api,
+    onLog: (message, kind) => log(message, kind),
+    onState: () => {
+      renderPlayer()
+      renderLocalProgress()
+    },
+    virtual,
+  })
+}
+let player = makePlayer(false)
+let offlineSim = null
+let seekDragging = false
+
+const STICKER_PLACEHOLDER_RE =
+  /[（(]?(?:请)?升级\s*App\s*到最新版本即可查看该消息[）)]?|[（(]?(?:请)?升级\s*APP\s*到最新版本即可查看该消息[）)]?/gi
+
+const stripStickerPlaceholder = (text) =>
+  String(text || '').replace(STICKER_PLACEHOLDER_RE, '').trim()
 
 function log(line, kind = 'info') {
   const box = $('log')
@@ -167,6 +217,7 @@ async function detectAuth() {
  * 直接把那个房间显示出来，并按成员模式启动心跳。
  */
 async function restoreSession() {
+  leaveSimMode()
   if (!state.auth.loggedIn) return false
   try {
     const body = await api.statusGet()
@@ -242,14 +293,33 @@ async function syncHeartbeat() {
   state.lastSync.heartbeat = Date.now()
 }
 
-async function syncQueue() {
+async function syncQueue(opts = {}) {
   const roomId = store.room.roomId
   if (!roomId) return
-  const body = await withEpoch(() => api.waitSongList(roomId, { size: 50 }))
+  const append = Boolean(opts.append)
+  const pageParams = { size: 50 }
+  if (append && store.room.queue.cursor) pageParams.cursor = store.room.queue.cursor
+  const body = await withEpoch(() => api.waitSongList(roomId, pageParams))
   if (!body) return
-  capture('queue', { roomId }, body)
-  store.apply('queue', body, { now: Date.now(), source: 'wait/song/list' })
+  capture('queue', { roomId, append }, body)
+  store.apply('queue', body, {
+    now: Date.now(),
+    source: 'wait/song/list',
+    append,
+  })
   state.lastSync.queue = Date.now()
+}
+
+async function syncPlayed() {
+  const roomId = store.room.roomId
+  if (!roomId) return
+  const body = await withEpoch(() =>
+    api.playedSongList(roomId, { sort: state.playedSort || 1, size: 50 }),
+  )
+  if (!body) return
+  capture('played', { roomId, sort: state.playedSort }, body)
+  store.apply('played', body, { now: Date.now(), source: 'played/song/list' })
+  state.lastSync.played = Date.now()
 }
 
 async function syncMembers() {
@@ -262,17 +332,31 @@ async function syncMembers() {
   state.lastSync.members = Date.now()
 }
 
-async function syncChat() {
+async function syncChat(opts = {}) {
   const roomId = store.room.roomId
   if (!roomId) return
+  const older = Boolean(opts.older)
   const options = { direction: 0, size: 50 }
   // 特殊房走 /multi/special/msg/history
   if (store.room.specialOperate) options.specialOperate = true
+  if (older && store.room.chat.cursor) options.cursor = store.room.chat.cursor
+  const chatListEl = $('chat-list')
+  const prevHeight = older && chatListEl ? chatListEl.scrollHeight : 0
+  const prevTop = older && chatListEl ? chatListEl.scrollTop : 0
   const body = await withEpoch(() => api.msgHistory(roomId, options))
   if (!body) return
-  capture('chat', { roomId }, body)
-  store.apply('chat', body, { now: Date.now(), source: 'match/msg/history' })
+  capture('chat', { roomId, older }, body)
+  store.apply('chat', body, {
+    now: Date.now(),
+    source: 'match/msg/history',
+    prepend: older,
+  })
   state.lastSync.chat = Date.now()
+  if (older && chatListEl) {
+    // 「更早」 prepend 后保持阅读位置不跳动
+    renderRoom()
+    chatListEl.scrollTop = prevTop + (chatListEl.scrollHeight - prevHeight)
+  }
 }
 
 /**
@@ -282,6 +366,7 @@ async function syncChat() {
  * 所以这里按「能拿多少拿多少」处理：成功项 apply 进模型，失败项记下来显示。
  */
 async function observe(roomId, chatRoomId) {
+  leaveSimMode()
   const data = await api.observeRoom(roomId)
   state.observerErrors = []
 
@@ -329,7 +414,85 @@ async function observe(roomId, chatRoomId) {
 }
 
 /** 离线样例：归档里的脱敏响应 + IM 帧。 */
+// ── 离线活房间模拟器 ────────────────────────────────────────
+// 把模拟器的 `request(route, params)` 挂到 `api.state.transport` 上，
+// 页面其余 api.* 调用、room-model、store、player、同步算法全部走真实代码路径。
+
+function resetPlayer(virtual = false) {
+  player.destroy()
+  player = makePlayer(virtual)
+  const volume = $('volume')
+  if (volume) player.setVolume(Number(volume.value) / 100)
+}
+
+function leaveSimMode() {
+  if (!state.offlineSim && !api.state.transport && !offlineSim) return
+  if (offlineSim) {
+    offlineSim.stop()
+    offlineSim = null
+  }
+  api.state.transport = null
+  state.offlineSim = false
+  stopTimer()
+  resetPlayer(false)
+}
+
+/** 进入离线活房间：不需要账号、不需要联网（贴纸静态图除外）。 */
+async function enterSimRoom() {
+  leaveSimMode()
+  stopTimer()
+  im.dispose('offline-sim')
+  bumpEpoch()
+  store.reset()
+  resetPlayer(true)
+
+  offlineSim = createDemoRoom({
+    onFrame: (frame) => {
+      store.apply('im', frame, { now: Date.now(), source: 'sim-im' })
+    },
+  })
+  api.state.transport = async (route, params, timing) => {
+    const r = await offlineSim.request(route, params)
+    if (timing) {
+      timing.sentAt = r.tSend
+      timing.recvAt = r.tRecv
+    }
+    return r.body
+  }
+  state.offlineSim = true
+  state.mode = 'member'
+  state.roomId = String(offlineSim.state.roomId || '')
+  state.chatRoomId = String(offlineSim.state.chatRoomId || '')
+  state.metaSongId = ''
+  state.lyrics = { songId: '', lines: [], index: -1, renderedSongId: '', status: '' }
+  offlineSim.start()
+
+  // 初始化表情面板缓存（离线模式下会从模拟器拿到模拟贴纸组）
+  state.emoji.groupsLoaded = false
+  state.emoji.groups = []
+  initEmoji()
+  ensureStickerGroups()
+  loadEmojiDictionary().catch(() => {})
+
+  const badge = $('im-status')
+  if (badge) badge.textContent = 'IM 模拟帧'
+  log('已进入离线活房间（模拟进度/自动切歌/IM 帧；不碰真实账号，可直接操作）')
+  await syncStatus()
+  state.roomId = store.room.roomId
+  state.chatRoomId = store.room.chatRoomId || state.chatRoomId
+  await Promise.all([
+    syncQueue().catch(() => {}),
+    syncMembers().catch(() => {}),
+    syncChat().catch(() => {}),
+  ])
+  startTimer()
+  refreshWriteButtons()
+  render()
+}
+
 async function loadSample() {
+  leaveSimMode()
+  stopTimer()
   const [snapshot, frames, chat] = await Promise.all([
     fetch('./samples/listen-together-status-snapshot.json').then((r) => r.json()),
     fetch('./samples/listen-together-im-frames.json').then((r) => r.json()),
@@ -356,6 +519,10 @@ async function loadSample() {
 }
 
 async function connectIm() {
+  if (state.offlineSim) {
+    log('离线活房间使用模拟 IM 帧，无需连接云信')
+    return
+  }
   const chatRoomId = state.chatRoomId || store.room.chatRoomId
   if (!chatRoomId) {
     log('没有 chatRoomId：旁观时需要手动填，或先进一次房间', 'err')
@@ -441,7 +608,7 @@ async function runScheduled() {
       // 自己的房间：心跳保活 + 队列 + 聊天兜底（IM 不通时也能看到新消息）
       await syncHeartbeat()
       await syncQueue()
-      await syncChat()
+      if (!state.offlineSim) await syncChat()
     } else if (state.mode === 'observer') {
       // 旁观：只读刷新，不发心跳（心跳是给「我在房里」用的）
       await syncQueue()
@@ -517,6 +684,13 @@ function initEmoji() {
   const emoji = state.emoji
   emoji.texts = buildTextEmojis()
   emoji.map = buildEmojiMap(emoji.texts)
+  // 一起听内置贴纸（组 3001）的 [名称] 也允许在普通文本里行内渲染（如 [棒]、[击掌]）
+  for (const raw of LISTEN_STICKERS) {
+    const item = normalizeEmoji(raw)
+    if (item && item.emojiName && !emoji.map.has(item.emojiName)) {
+      emoji.map.set(item.emojiName, item)
+    }
+  }
   emoji.items = emoji.texts
   emoji.activeTab = 'text'
   renderEmojiPanel()
@@ -673,6 +847,17 @@ async function sendSticker(item) {
     // 官方多人房 clientExt 带 ignoreUserIds:[当前用户]
     params.ignoreUserIds = JSON.stringify([state.auth.uid])
   }
+  const localId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const author = localAuthor()
+  store.apply('localChat', {
+    message: {
+      id: localId,
+      ...author,
+      text: payload.text,
+      emoji: payload.emoji,
+      ts: Date.now(),
+    },
+  })
   try {
     const body = await api.chatSend(params)
     capture(
@@ -683,11 +868,10 @@ async function sendSticker(item) {
     log(
       `已发送贴纸：${payload.emoji.emojiName || '自定义表情'}（正文 ${payload.text}）`,
     )
-    await syncChat()
-    // 消息异步落库：稍后再拉一次（IM 也会推）
-    setTimeout(() => syncChat().catch(() => {}), 900)
+    scheduleChatReconcile()
   } catch (error) {
-    log('贴纸发送失败：' + error.message, 'err')
+    store.apply('localChatRemove', { id: localId })
+    log('贴纸发送失败（已撤回本地预览）：' + error.message, 'err')
   }
 }
 
@@ -835,9 +1019,11 @@ function renderRoom() {
   $('song-title').textContent = np.title || '（只有 id，歌名要 /song/detail）'
   const cover = $('song-cover')
   if (cover) {
-    const url = np.coverUrl || ''
-    cover.src = url
-    cover.style.display = url ? '' : 'none'
+    const localCurrent = player.current
+    const url = (localCurrent && localCurrent.coverUrl) || np.coverUrl || ''
+    const sized = url ? imgUrl(url, 320) : ''
+    if (cover.getAttribute('src') !== sized) cover.src = sized
+    cover.style.display = sized ? '' : 'none'
   }
   $('song-artists').textContent = (np.artists || []).join(' / ')
   $('song-progress').style.width = `${Math.round(np.ratio * 100)}%`
@@ -851,19 +1037,18 @@ function renderRoom() {
     `version=${np.version}`,
   ].join('  ')
 
-  // 队列
+  // 队列（morph 增量渲染：节点按 data-key 复用，图片不闪）
   const queueRows = view.queue.length
     ? view.queue
         .map(
-          (item) => `<li>
-        ${item.coverUrl ? `<img class="cover" src="${escapeHtml(item.coverUrl)}" alt="" />` : ''}
-        <span class="qt">${escapeHtml(item.title || item.songId)}</span>
+          (item, index) => `<li data-key="${escapeHtml(item.bizId || item.songId)}">
+        ${item.coverUrl ? `<img class="cover" src="${escapeHtml(imgUrl(item.coverUrl, 80))}" alt="" />` : ''}
+        <span class="qt">${index === 0 ? '▶ ' : ''}${escapeHtml(item.title || item.songId)}</span>
         <span class="qa">${escapeHtml((item.artists || []).join(' / '))}</span>
-        <span class="qm">${escapeHtml(item.nickname || '')} 顶${item.upCnt || 0} 赞${item.zanCnt || 0}</span>
+        <span class="qm">${escapeHtml(item.nickname || '')}${item.nickname && !String(item.nickname).includes('系统') ? ' 推荐' : ''} · 顶${item.upCnt || 0} · 赞${item.zanCnt || 0}</span>
         <span class="ops">
-          <button data-op="top" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">顶歌</button>
-          <button data-op="delete" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">删除</button>
-          <button data-op="cut" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">切歌</button>
+          <button data-op="top" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1"${item.uped ? ' disabled title="已 UP 过"' : ''}>${item.uped ? '已UP' : '顶'}</button>
+          <button data-op="delete" data-song="${escapeHtml(item.songId)}" data-biz="${escapeHtml(item.bizId)}" data-write="1">删</button>
         </span>
       </li>`,
         )
@@ -871,93 +1056,156 @@ function renderRoom() {
     : // 队列没拉全时，快照里的 nextSongs 只是 4 首预览，单独标出来
       (view.queuePreview || [])
         .map(
-          (item) => `<li class="preview">
+          (item) => `<li class="preview" data-key="preview_${escapeHtml(item.songBizId || item.songId)}">
         <span class="qt">${escapeHtml(item.songId)}</span>
         <span class="qa">（快照预览，未知歌名）</span>
       </li>`,
         )
         .join('')
-  $('queue-list').innerHTML = queueRows || '<li class="empty">（空）</li>'
+  morph($('queue-list'), queueRows || '<li class="empty" data-key="empty">（空）</li>')
   $('queue-meta').textContent = view.queue.length
-    ? `${view.queue.length} 首 · 完整=${view.queueComplete ? '是' : '否'}`
+    ? `显示 ${view.queue.length} 首（队列里另有当前曲时总数见 status） · 完整=${view.queueComplete ? '是' : '否'}`
     : `只有快照里的 ${(view.queuePreview || []).length} 首预览（拉 /wait/song/list 才是全量）`
+  const queueMoreBtn = $('queue-more')
+  if (queueMoreBtn) queueMoreBtn.hidden = !view.queueMore
 
   // 已播列表（模型里有数据，这里补上渲染与刷新入口）
-  $('played-list').innerHTML = view.played.length
-    ? view.played
-        .map(
-          (item) => `<li>
-        ${item.coverUrl ? `<img class="cover" src="${escapeHtml(item.coverUrl)}" alt="" />` : ''}
-        <span class="qt">${escapeHtml(item.title || item.songId)}</span>
-        <span class="qa">${escapeHtml((item.artists || []).join(' / '))}</span>
-        <span class="qm">${escapeHtml(item.nickname || '')} 赞${item.zanCnt || 0}</span>
-      </li>`,
-        )
-        .join('')
-    : '<li class="empty">（还没有已播记录）</li>'
+  morph(
+    $('played-list'),
+    view.played.length
+      ? view.played
+          .map(
+            (item) => `<li data-key="played_${escapeHtml(item.bizId || item.songId)}_${item.playEnd || item.addTime || ''}">
+          ${item.coverUrl ? `<img class="cover" src="${escapeHtml(imgUrl(item.coverUrl, 80))}" alt="" />` : ''}
+          <span class="qt">${escapeHtml(item.title || item.songId)}</span>
+          <span class="qa">${escapeHtml((item.artists || []).join(' / '))}</span>
+          <span class="qm">👍${item.zanCnt || 0}${item.upCnt ? ` · ▲${item.upCnt}` : ''}</span>
+        </li>`,
+          )
+          .join('')
+      : '<li class="empty" data-key="empty">（还没有已播记录）</li>',
+  )
   $('played-meta').textContent = `${view.played.length} 首 · 完整=${
     view.playedComplete ? '是' : '否'
   }`
 
-  // 成员
-  $('member-list').innerHTML = view.members.length
-    ? view.members
-        .map(
-          (member) => `<li>
-        <img class="avatar" src="${escapeHtml(member.avatar || '')}" alt="" />
-        <span class="mn">${escapeHtml(member.nickname || member.uid)}</span>
-        <span class="mm">点歌 ${member.rcmdSongCount ?? '-'} · 赞 ${member.likeCount ?? '-'}</span>
-      </li>`,
-        )
-        .join('')
-    : '<li class="empty">（空）</li>'
+  // 成员（点击看 TA 的推荐详情 room/user/info）
+  morph(
+    $('member-list'),
+    view.members.length
+      ? view.members
+          .map(
+            (member, idx) => `<li class="clickable" data-member-uid="${escapeHtml(member.uid)}" data-key="${escapeHtml(member.uid)}">
+          <img class="avatar" src="${escapeHtml(imgUrl(member.avatar || '', 64))}" alt="" />
+          <span class="mn">${idx < 3 ? ['🥇', '🥈', '🥉'][idx] : ''} ${escapeHtml(member.nickname || member.uid)}${state.auth.uid && member.uid === String(state.auth.uid) ? '（我）' : ''}</span>
+          <span class="mm">推荐 ${member.rcmdSongCount ?? '-'} 首 · 获赞 ${member.likeCount ?? '-'}</span>
+        </li>`,
+          )
+          .join('')
+      : '<li class="empty" data-key="empty">（空）</li>',
+  )
   $('member-meta').textContent = `在线 ${view.onlineCount}${
     view.totalCount ? ' / 总 ' + view.totalCount : ''
   } · 名单完整=${view.membersComplete ? '是' : '否（只是部分成员）'}`
 
-  // 聊天
-  $('chat-list').innerHTML = view.chat.length
-    ? view.chat
+  // 置顶消息 PIN 条
+  const pinBar = $('pinned-bar')
+  if (pinBar) {
+    const pin = view.pinnedMessage
+    pinBar.hidden = !pin
+    if (pin) {
+      pinBar.textContent = `📌 置顶${pin.nickname ? ' · ' + pin.nickname : ''}：${pin.text || '[消息]'}`
+    }
+  }
+  const chatOlderBtn = $('chat-older')
+  if (chatOlderBtn) chatOlderBtn.hidden = !view.chatMore
+
+  // 聊天（morph 复用 DOM；IM 与历史合并后的模型消息直接渲染）
+  const visibleChat = view.chat.filter((message) => {
+    const only = message.onlyCanSeeUserIds || []
+    if (!only.length) return true
+    if (state.offlineSim) return true
+    return state.auth.uid ? only.includes(String(state.auth.uid)) : true
+  })
+  const chatRows = visibleChat.length
+    ? visibleChat
         .map((message) => {
-          const isInteraction = Boolean(message.interactType)
-          const text = resolveChatText(message, state.auth.uid)
+          const isSystem =
+            message.system !== undefined
+              ? message.system
+              : !message.uid || message.msgType === 1
+          const text = stripStickerPlaceholder(
+            resolveChatText(message, state.auth.uid),
+          )
           const stickerUrl = message.emoji ? emojiImageUrl(message.emoji) : ''
-          const kind = isInteraction
-            ? 'interaction'
+          const kind = isSystem
+            ? 'system'
             : message.emoji
               ? 'emoji'
               : 'text'
-          const extra = message.song
-            ? `《${escapeHtml(message.song.title || message.song.songId)}》`
+          const key = message.id || `${message.uid}_${message.ts}_${text.slice(0, 8)}`
+          const cls = `class="${kind}${message.pending ? ' pending' : ''}"`
+          const songHtml = message.song
+            ? `<span class="song-card">${
+                message.song.coverUrl
+                  ? `<img src="${escapeHtml(imgUrl(message.song.coverUrl, 80))}" alt="" />`
+                  : ''
+              }<span>🎵 ${escapeHtml(message.song.title || message.song.songId)}${
+                message.song.artists?.length
+                  ? ' · ' + escapeHtml(message.song.artists.join('/'))
+                  : ''
+              }</span><button type="button" data-card-add="${escapeHtml(
+                message.song.songId,
+              )}" title="把这首歌推荐到房间">加歌</button></span>`
             : ''
-          // 贴纸消息：有图片地址就渲染大图（降级文案不重复显示）；
-          // 否则按普通文本处理（含 `[表情名]` 行内替换）。
+          const suggestHtml =
+            message.suggestSongId && !message.song
+              ? `<span class="cs"><button type="button" data-card-add="${escapeHtml(
+                  message.suggestSongId,
+                )}">加歌</button></span>`
+              : ''
+          if (isSystem) {
+            return `<li ${cls} data-key="${escapeHtml(key)}">
+          <span class="ct">${escapeHtml(text || '（互动消息）')}</span>
+          <span class="cTime">${message.ts ? new Date(message.ts).toLocaleTimeString() : ''}</span>
+        </li>`
+          }
           const body = stickerUrl
             ? `<span class="ct"><img class="chat-sticker" src="${escapeHtml(
                 stickerUrl,
               )}" alt="${escapeHtml(
-                message.emoji?.emojiName || text || '表情',
-              )}" title="${escapeHtml(text || '表情')}" loading="lazy" /></span>`
+                message.emoji?.emojiName || '表情',
+              )}" title="${escapeHtml(message.emoji?.emojiName || '表情')}" loading="lazy" /></span>`
             : `<span class="ct">${formatEmojiText(
                 text,
                 state.emoji.map,
                 escapeHtml,
-              )}</span>`
-          return `<li class="${kind}">
-        <span class="cu">${escapeHtml(message.nickname || message.uid)}</span>
+              )}${message.pending ? ' <span class="meta">发送中…</span>' : ''}</span>`
+          return `<li ${cls} data-key="${escapeHtml(key)}">
+        <span class="cu">${escapeHtml(message.nickname || message.uid || '系统')}</span>
         ${body}
-        ${extra ? `<span class="cs">${extra}</span>` : ''}
+        ${songHtml}
+        ${suggestHtml}
         <span class="cTime">${message.ts ? new Date(message.ts).toLocaleTimeString() : ''}</span>
       </li>`
         })
         .join('')
-    : '<li class="empty">（还没有消息）</li>'
-  $('chat-meta').textContent = `${view.chat.length} 条 · 历史完整=${
-    view.chatComplete ? '是' : '否'
-  }`
-  // 新消息在底部，渲染后自动滚过去
+    : '<li class="empty" data-key="empty">（还没有消息）</li>'
   const chatList = $('chat-list')
-  if (chatList) chatList.scrollTop = chatList.scrollHeight
+  const prevLastKey = chatList.dataset.lastKey || ''
+  morph(chatList, chatRows)
+  const lastMsg = visibleChat[visibleChat.length - 1]
+  const lastKey = lastMsg
+    ? String(lastMsg.id || `${lastMsg.uid}_${lastMsg.ts}`)
+    : ''
+  // 只有新消息到达（或首次渲染）才滚到底；加载「更早」时不打扰当前位置
+  if (chatList && (!prevLastKey || (lastKey && lastKey !== prevLastKey))) {
+    chatList.scrollTop = chatList.scrollHeight
+  }
+  if (chatList) chatList.dataset.lastKey = lastKey
+  $('chat-meta').textContent = `${visibleChat.length} 条 · 历史完整=${
+    view.chatComplete ? '是' : '否'
+  }${state.offlineSim ? ' · 离线模拟' : ''}`
 
   // 标签 / 冷却 / 完整度
   $('tag-list').innerHTML = view.tags.length
@@ -981,10 +1229,10 @@ function renderRoom() {
       : '')
 
   // 候选房号
-  $('candidate-list').innerHTML = state.candidates.length
+  morph($('candidate-list'), state.candidates.length
     ? state.candidates
         .map(
-          (c) => `<li class="candidate">
+          (c) => `<li class="candidate" data-key="${escapeHtml(c.roomId)}">
         <code class="croom">${escapeHtml(c.roomId)}</code>
         <span class="qm">chatRoomId ${escapeHtml(c.chatRoomId || '-')} · 房主 ${escapeHtml(c.creatorId || '-')}</span>
         <button data-observe="${escapeHtml(c.roomId)}" data-chat="${escapeHtml(c.chatRoomId || '')}">旁观</button>
@@ -992,7 +1240,8 @@ function renderRoom() {
       </li>`,
         )
         .join('')
-    : '<li class="empty">（还没有候选）</li>'
+    : '<li class="empty" data-key="empty">（还没有候选）</li>',
+  )
 
   // 同步状态
   const now = Date.now()
@@ -1053,7 +1302,66 @@ function renderPlayer() {
   }
 }
 
+function renderLocalProgress() {
+  const text = $('local-progress-text')
+  const bar = $('seek-bar')
+  if (!text || !bar) return
+  const curSec = player.currentTime ? player.currentTime() : 0
+  const durMs = player.durationMs ? player.durationMs() : 0
+  const durSec = durMs / 1000
+  text.textContent = `${durSec ? fmtTime(curSec * 1000) : '--:--'} / ${
+    durSec ? fmtTime(durSec * 1000) : '--:--'
+  }`
+  if (!seekDragging) {
+    bar.value = durSec ? String(Math.round(Math.min(1, curSec / durSec) * 1000)) : '0'
+  }
+}
+
+function renderLyrics() {
+  const nowEl = $('lyric-current')
+  const listEl = $('lyric-list')
+  if (!nowEl || !listEl) return
+  const ly = state.lyrics
+  if (!ly.songId || (!ly.lines.length && ly.status)) {
+    nowEl.textContent = ly.status || '（等待当前歌曲信息）'
+    if (listEl.dataset.songId !== '') {
+      listEl.innerHTML = ''
+      listEl.dataset.songId = ''
+    }
+    return
+  }
+  // 歌词跟随服务端外推进度（暂停时也跟房间走，点播放即从房间进度出声）
+  const view = store.view()
+  const nowMs = view.nowPlaying.playedTime || 0
+  const idx = activeLine(ly.lines, nowMs)
+  nowEl.textContent = idx >= 0 ? ly.lines[idx].content || '♪' : '♪ …'
+  if (listEl.dataset.songId !== ly.songId) {
+    listEl.dataset.songId = ly.songId
+    listEl.innerHTML = ly.lines
+      .map(
+        (line, i) =>
+          `<li data-lyric-i="${i}">${escapeHtml(line.content || '♪')}${
+            line.translation
+              ? `<span class="lt-trans">${escapeHtml(line.translation)}</span>`
+              : ''
+          }</li>`,
+      )
+      .join('')
+  }
+  if (ly.index !== idx) {
+    ly.index = idx
+    for (const el of listEl.querySelectorAll('li[data-lyric-i]')) {
+      const i = Number(el.dataset.lyricI)
+      const active = i === idx
+      el.classList.toggle('active', active)
+      if (active) el.scrollIntoView({ block: 'nearest' })
+    }
+  }
+}
+
 function renderDebug() {
+  const details = $('model') && $('model').closest('details')
+  if (details && !details.open) return
   $('model').textContent = JSON.stringify(store.room, null, 2)
   $('journal').textContent = store.journal
     .slice(-30)
@@ -1090,6 +1398,7 @@ function escapeHtml(value) {
  *        「加入这个房间」——那本来就是从旁观切到成员的动作。
  */
 function canWrite(opts = {}) {
+  if (state.offlineSim) return true // 模拟器不碰真实账号，直接可交互
   if (!state.writeEnabled) {
     log('写操作未开启：勾上「允许写操作」再试', 'err')
     return false
@@ -1108,6 +1417,16 @@ function canWrite(opts = {}) {
  * 所以旁观态下不该被禁掉（禁掉就变成「旁观完了却加不进去」的死结）。
  */
 function refreshWriteButtons() {
+  if (state.offlineSim) {
+    document
+      .querySelectorAll('[data-write="1"]')
+      .forEach((button) => {
+        button.disabled = false
+      })
+    const badge = $('write-lock')
+    if (badge) badge.textContent = '离线模拟 · 可直接操作'
+    return
+  }
   document.querySelectorAll('[data-write="1"]').forEach((button) => {
     const observerOk = button.hasAttribute('data-observer-ok')
     const blockedByMode = state.mode === 'observer' && !observerOk
@@ -1123,7 +1442,7 @@ function refreshWriteButtons() {
   }
 }
 
-/** 当前播的歌变了就补一次歌名/封面（快照只给 id）。 */
+/** 当前播的歌变了就补一次歌名/封面（快照只给 id）；ctx.songId 让模型丢弃迟到的旧歌响应。 */
 async function syncSongMeta(songId) {
   if (!songId || state.metaSongId === songId) return
   state.metaSongId = songId
@@ -1132,17 +1451,598 @@ async function syncSongMeta(songId) {
     // /song/detail(v3) 的 songs 在**顶层**
     const song = (body?.songs || body?.data?.songs || [])[0]
     if (song) {
-      store.apply('songMeta', song, { now: Date.now(), source: 'song/detail' })
+      store.apply('songMeta', song, {
+        now: Date.now(),
+        source: 'song/detail',
+        songId: String(songId),
+      })
     }
   } catch (error) {
+    if (state.metaSongId === String(songId)) state.metaSongId = ''
     log('取歌名失败：' + error.message, 'err')
   }
+}
+
+const lyricCache = new Map()
+
+/** 拉歌词（/lyric/new → 顶层 lrc/tlyric）；失败清缓存标记允许重试。 */
+async function syncLyrics(songId) {
+  const id = String(songId || '')
+  if (!id) return
+  if (state.lyrics.songId === id) return
+  state.lyrics = {
+    songId: id,
+    lines: lyricCache.get(id) || [],
+    index: -1,
+    renderedSongId: '',
+    status: lyricCache.has(id) ? '' : '加载歌词中…',
+  }
+  renderLyrics()
+  try {
+    const body = lyricCache.has(id)
+      ? null
+      : await api.lyricNew(id)
+    if (body) {
+      if (state.lyrics.songId !== id) return // 期间又换歌了，丢弃
+      const lines = parseLrc(body?.lrc?.lyric || '', body?.tlyric?.lyric || '')
+      lyricCache.set(id, lines)
+      state.lyrics = {
+        songId: id,
+        lines,
+        index: -1,
+        renderedSongId: '',
+        status: lines.length ? '' : '这首歌暂时没有歌词',
+      }
+      renderLyrics()
+    }
+  } catch (error) {
+    if (state.lyrics.songId !== id) return
+    state.lyrics.status = '歌词获取失败：' + error.message
+    renderLyrics()
+  }
+}
+
+// ── 歌曲操作 / 乐观聊天 / 成员卡 / 选歌面板 辅助 ──────────────
+
+/** 执行一次 song/operate：统一用 song-op.mjs 解析目标，特殊房切 special 路由。 */
+async function runSongOperate(operate, opts = {}) {
+  if (!canWrite()) return null
+  const roomId = store.room.roomId
+  const view = store.view()
+  const target = resolveSongOpTarget({
+    operate,
+    view,
+    displayed: player.current || view.nowPlaying,
+    requested: opts.requested || {},
+  })
+  if (!roomId || !target.songId) {
+    log('操作失败：缺少房间或服务端当前歌曲', 'err')
+    return null
+  }
+  const params = {
+    songId: target.songId,
+    bizId: target.bizId || 0,
+    specialOperate: store.room.specialOperate,
+  }
+  const body = await api.songOperate(roomId, operate, params)
+  capture('songOperate', { roomId, operate, songId: target.songId }, body)
+  if (body?.data?.result === false) {
+    log(`操作失败（operate=${operate}）：${body?.data?.failedMsg || body?.data?.failedMessage || body?.msg || '未知'}`, 'err')
+    return body
+  }
+  return body
+}
+
+/** 快捷推荐/加歌（带 canRcmd 预检）。 */
+async function quickAddSong(songId) {
+  if (!canWrite()) return
+  const id = String(songId || '').trim()
+  if (!id) return
+  try {
+    const check = await api.songPrivilegeCheck(JSON.stringify([id]))
+    const map = check?.data?.songPirviledgeMap || {}
+    const priv = map[id]
+    if (priv && priv.canRcmd !== true) {
+      log(`这首歌不支持多人一起听推荐（canRcmd=${priv.canRcmd}）：${id}`, 'err')
+      return false
+    }
+  } catch (error) {
+    log('权限预检未通过/不可用，仍尝试提交加歌：' + error.message)
+  }
+  const body = await runSongOperate(SONG_OPERATE.ADD, { requested: { songId: id } })
+  if (!body) return false
+  log(`已提交加歌：${id}`)
+  await syncQueue().catch(() => {})
+  return true
+}
+
+/** 发送后异步落库对账（0.4s / 1.4s / 3.2s 拉历史，与本地乐观消息合并去重）。 */
+function scheduleChatReconcile() {
+  for (const delay of [400, 1400, 3200]) {
+    setTimeout(() => {
+      syncChat().catch(() => {})
+    }, delay)
+  }
+}
+
+function localAuthor() {
+  const me = store.room.members.list.find((m) => m.uid === String(state.auth.uid))
+  return {
+    uid: state.auth.uid || (state.offlineSim ? '10000001' : 'local'),
+    nickname: state.auth.uid
+      ? me?.nickname || '我'
+      : state.offlineSim
+        ? '星轨电台'
+        : '本地预览',
+    avatarUrl: me?.avatar || '',
+  }
+}
+
+/** 成员推荐详情弹层（room/user/info + member-card.mjs）。 */
+async function openMemberCard(uid, fallback = {}) {
+  const roomId = store.room.roomId
+  if (!uid || !roomId) return
+  state.memberCard = { open: true, loading: true, error: '', info: null }
+  renderMemberCard()
+  try {
+    const body = await api.roomUserInfo(roomId, uid)
+    state.memberCard = {
+      open: true,
+      loading: false,
+      error: '',
+      info: normalizeMemberInfo(body, fallback),
+    }
+  } catch (error) {
+    state.memberCard = {
+      open: true,
+      loading: false,
+      error: error.message,
+      info: null,
+    }
+  }
+  renderMemberCard()
+}
+
+function renderMemberCard() {
+  const modal = $('member-modal')
+  if (!modal) return
+  modal.hidden = !state.memberCard.open
+  if (!state.memberCard.open) return
+  const bodyEl = $('member-modal-body')
+  const title = $('member-modal-title')
+  const mc = state.memberCard
+  if (mc.loading) {
+    if (bodyEl) bodyEl.innerHTML = '<p class="meta">正在拉取成员推荐详情（room/user/info）…</p>'
+    return
+  }
+  if (mc.error) {
+    if (bodyEl) bodyEl.innerHTML = `<p class="meta" style="color:var(--accent)">加载失败：${escapeHtml(mc.error)}</p>`
+    return
+  }
+  const info = mc.info
+  if (!info) return
+  if (title) title.textContent = `${info.user.nickname} 的推荐`
+  const renderSongs = (list, labelKey) =>
+    list.length
+      ? list
+          .slice(0, 60)
+          .map(
+            (s) =>
+              `<li>${escapeHtml(s.title || s.songId)} <span class="meta">${escapeHtml(
+                (s.artists || []).join('/'),
+              )}</span> · ${
+                labelKey === 'zan' ? `👍${s.zanCnt}` : `▲${s.upCnt}`
+              }</li>`,
+          )
+          .join('')
+      : '<li class="meta">（空）</li>'
+  bodyEl.innerHTML = `
+    <div class="row" style="gap:12px;margin-bottom:10px">
+      <img src="${escapeHtml(imgUrl(info.user.avatar || '', 80))}" alt="" style="width:48px;height:48px;border-radius:50%;background:var(--code-bg)" />
+      <div>
+        <strong>${escapeHtml(info.user.nickname)}</strong>
+        <span class="meta">UID ${escapeHtml(info.user.uid)} ${info.user.leave ? ' · 已离开' : ''} ${info.user.follow ? ' · 已关注' : ''}</span>
+        <p class="meta" style="margin:2px 0 0">共推荐了 ${info.user.rcmdSongCount} 首歌 · 累计获得 ${info.user.likeCount} 个赞</p>
+      </div>
+    </div>
+    <div class="mc-stats">
+      <div class="mc-col">
+        <h4>已播歌曲（${info.played.length}）</h4>
+        <ul>${renderSongs(info.played, 'zan')}</ul>
+      </div>
+      <div class="mc-col">
+        <h4>待播歌曲（${info.waiting.length}）</h4>
+        <ul>${renderSongs(info.waiting, 'up')}</ul>
+      </div>
+    </div>`
+}
+
+// ── 选歌 / 推荐置顶面板 ──
+// 路由（本仓库全都有）：
+//   /cloudsearch、/user/playlist、/playlist/track/all、
+//   /listentogether/multi/playlist/song/rcmd、/listentogether/multi/song/privilege/check
+
+function openPickerModal(tab) {
+  state.picker.open = true
+  state.picker.error = ''
+  $('picker-modal').hidden = false
+  selectPickerTab(tab || state.picker.tab || 'search')
+}
+
+function closePickerModal() {
+  state.picker.open = false
+  state.picker.token += 1
+  state.picker.loading = false
+  const modal = $('picker-modal')
+  if (modal) modal.hidden = true
+}
+
+function selectPickerTab(tab) {
+  const p = state.picker
+  p.token += 1
+  p.tab = tab
+  p.loading = false
+  p.error = ''
+  p.status = ''
+  p.hasMore = false
+  for (const btn of document.querySelectorAll('[data-picker-tab]')) {
+    btn.classList.toggle('active', btn.getAttribute('data-picker-tab') === tab)
+  }
+  const searchRow = $('picker-search-row')
+  if (searchRow) searchRow.hidden = tab !== 'search'
+  if (tab === 'search') {
+    if (p.keyword && p.songs.length) {
+      p.hasMore = p.songs.length % 20 === 0 && p.songs.length >= (p.offset || p.songs.length)
+      renderPickerBody()
+    } else {
+      renderPickerBody()
+      const first = p.songs[0] || ''
+      log('提示：输入关键词后点搜索（或回车），例如「周杰伦」「日语」')
+    }
+    const kw = $('picker-keyword')
+    if (kw && !kw.value) kw.value = p.keyword || ''
+  } else if (tab === 'playlists') {
+    loadPickerPlaylists()
+  } else if (tab === 'rcmd') {
+    ensureRcmdPlaylistThenLoad()
+  }
+}
+
+async function loadPickerPlaylists() {
+  const p = state.picker
+  const token = ++p.token
+  p.loading = true
+  p.error = ''
+  renderPickerBody()
+  try {
+    const uid = state.auth.uid || '12625392267'
+    const body = await api.userPlaylist(uid, 50, 0)
+    if (token !== p.token) return
+    p.playlists = Array.isArray(body?.playlist) ? body.playlist : []
+    p.playlistsLoaded = true
+    p.status = `共加载 ${p.playlists.length} 个歌单（点击歌单看曲目并推荐）`
+  } catch (error) {
+    if (token === p.token) p.error = error.message
+  }
+  if (token === p.token) p.loading = false
+  renderPickerBody()
+}
+
+/** 找到用于推荐面板默认歌单：优先「我喜欢的音乐」（specialType===5，自动翻页找）。 */
+async function findLikedPlaylist(uid) {
+  let offset = 0
+  for (let i = 0; i < 6; i++) {
+    const body = await api.userPlaylist(uid, 50, offset)
+    const list = Array.isArray(body?.playlist) ? body.playlist : []
+    const liked = list.find((item) => Number(item.specialType) === 5)
+    if (liked) return liked
+    if (!body?.more || !list.length) break
+    offset += list.length
+  }
+  return null
+}
+
+async function ensureRcmdPlaylistThenLoad(forcePlaylist) {
+  const p = state.picker
+  if (forcePlaylist) {
+    p.rcmdPlaylistId = String(forcePlaylist.id)
+    p.rcmdPlaylistName = forcePlaylist.name || ''
+  }
+  if (!p.rcmdPlaylistId) {
+    p.loading = true
+    p.error = ''
+    renderPickerBody()
+    try {
+      const uid = state.auth.uid || '12625392267'
+      const first = await api.userPlaylist(uid, 50, 0)
+      const playlists = Array.isArray(first?.playlist) ? first.playlist : []
+      p.playlists = playlists
+      p.playlistsLoaded = true
+      let target =
+        playlists.find((item) => Number(item.specialType) === 5) ||
+        playlists[0] ||
+        null
+      if (!target) {
+        const liked = await findLikedPlaylist(uid)
+        if (liked) target = liked
+      }
+      if (!target) throw new Error('没有可用歌单（需要登录态）')
+      p.rcmdPlaylistId = String(target.id)
+      p.rcmdPlaylistName = target.name || ''
+      // 释放外层 loading，loadRcmdPlaylistPage 内部会自行加锁（否则首行 if (p.loading) return 直接跳过）
+      p.loading = false
+    } catch (error) {
+      p.error = error.message
+      p.loading = false
+      renderPickerBody()
+      return
+    }
+  }
+  await loadRcmdPlaylistPage(false)
+}
+
+async function loadRcmdPlaylistPage(append) {
+  const p = state.picker
+  if (p.loading) return
+  p.loading = true
+  p.error = ''
+  const token = ++p.token
+  renderPickerBody()
+  try {
+    if (!append) {
+      p.tracks = []
+      p.rcmdSongs = []
+      p.offset = 0
+      // 首次：拉推荐（裸数组 data）+ 第一页歌单曲目合并
+      const [rcmdBody, tracksBody] = await Promise.all([
+        api.playlistSongRcmd(p.rcmdPlaylistId, store.room.roomId).catch(() => null),
+        api.playlistTracks(p.rcmdPlaylistId, 30, 0),
+      ])
+      if (token !== p.token) return
+      p.rcmdSongs = normalizeRcmdList(rcmdBody)
+      const rawSongs = Array.isArray(tracksBody?.songs) ? tracksBody.songs : []
+      const tracks = rawSongs.map(normalizeAddSong).filter((s) => s.id)
+      p.tracks = mergeRcmdWithTracks(p.rcmdSongs, tracks)
+      p.offset = rawSongs.length
+      p.hasMore = rawSongs.length === 30
+    } else {
+      // 后续页：只拉歌单曲目，过滤已置顶推荐与已加载 id
+      const tracksBody = await api.playlistTracks(p.rcmdPlaylistId, 30, p.offset)
+      if (token !== p.token) return
+      const rawSongs = Array.isArray(tracksBody?.songs) ? tracksBody.songs : []
+      const seen = new Set(p.tracks.map((s) => String(s.id)))
+      for (const item of rawSongs) {
+        const s = normalizeAddSong(item)
+        if (s.id && !seen.has(String(s.id))) {
+          seen.add(String(s.id))
+          p.tracks.push(s)
+        }
+      }
+      p.offset += rawSongs.length
+      p.hasMore = rawSongs.length === 30
+    }
+    await enrichPickerPrivileges(p.tracks.map((s) => s.id))
+    p.status = `推荐置顶 ${p.rcmdSongs.length} 首（来自「${p.rcmdPlaylistName}」） · 已加载 ${p.tracks.length} 首`
+  } catch (error) {
+    if (token === p.token) p.error = error.message
+  }
+  if (token === p.token) p.loading = false
+  renderPickerBody()
+}
+
+async function loadPlaylistTracksPage(playlistId, playlistName, append) {
+  const p = state.picker
+  if (p.loading) return
+  p.loading = true
+  p.error = ''
+  p.tab = 'playlistTracks'
+  p.selectedPlaylistId = String(playlistId)
+  p.selectedPlaylistName = playlistName || ''
+  const token = ++p.token
+  for (const btn of document.querySelectorAll('[data-picker-tab]')) btn.classList.remove('active')
+  const searchRow = $('picker-search-row')
+  if (searchRow) searchRow.hidden = true
+  renderPickerBody()
+  try {
+    const offset = append ? p.offset : 0
+    const tracksBody = await api.playlistTracks(playlistId, 30, offset)
+    if (token !== p.token) return
+    const rawSongs = Array.isArray(tracksBody?.songs) ? tracksBody.songs : []
+    const fresh = rawSongs.map(normalizeAddSong).filter((s) => s.id)
+    if (append) {
+      const seen = new Set(p.tracks.map((s) => String(s.id)))
+      for (const s of fresh) {
+        if (!seen.has(String(s.id))) {
+          seen.add(String(s.id))
+          p.tracks.push(s)
+        }
+      }
+    } else {
+      p.tracks = fresh
+      p.rcmdSongs = []
+    }
+    p.offset = offset + rawSongs.length
+    p.hasMore = rawSongs.length === 30
+    await enrichPickerPrivileges(p.tracks.map((s) => s.id))
+    p.status = `歌单「${p.selectedPlaylistName}」 · 已加载 ${p.tracks.length} 首`
+  } catch (error) {
+    if (token === p.token) p.error = error.message
+  }
+  if (token === p.token) p.loading = false
+  renderPickerBody()
+}
+
+/** 批量查歌曲能否推荐：songPirviledgeMap[id].canRcmd !== true 标为受限（整行置灰、禁用按钮）。 */
+async function enrichPickerPrivileges(ids) {
+  const p = state.picker
+  const unique = [...new Set(ids.map(String).filter(Boolean))]
+  if (!unique.length) return
+  try {
+    const body = await api.songPrivilegeCheck(JSON.stringify(unique))
+    const map = body?.data?.songPirviledgeMap || {}
+    p.privileges = { ...(p.privileges || {}), ...map }
+  } catch (error) {
+    // 权限接口不可用时不过度拦截（保留 null 表示未知）
+  }
+}
+
+async function runPickerSearch() {
+  const kwInput = $('picker-keyword')
+  const keyword = String(kwInput ? kwInput.value : state.picker.keyword || '').trim()
+  if (!keyword) {
+    log('请输入搜索关键词', 'err')
+    return
+  }
+  const p = state.picker
+  p.keyword = keyword
+  p.tab = 'search'
+  p.loading = true
+  p.error = ''
+  const token = ++p.token
+  renderPickerBody()
+  try {
+    const body = await api.cloudSearch(keyword, 0, 20)
+    if (token !== p.token) return
+    const songs = Array.isArray(body?.result?.songs) ? body.result.songs : []
+    p.songs = songs.map((s) => normalizeAddSong(s)).filter((s) => s.id)
+    p.offset = songs.length
+    p.hasMore = songs.length === 20
+    await enrichPickerPrivileges(p.songs.map((s) => s.id))
+    p.status = `关键词「${keyword}」：已加载 ${p.songs.length} 首`
+  } catch (error) {
+    if (token === p.token) p.error = error.message
+  }
+  if (token === p.token) p.loading = false
+  renderPickerBody()
+}
+
+async function loadPickerSearchMore() {
+  const p = state.picker
+  if (p.loading || !p.hasMore) return
+  p.loading = true
+  const token = ++p.token
+  try {
+    const body = await api.cloudSearch(p.keyword, p.offset, 20)
+    if (token !== p.token) return
+    const songs = Array.isArray(body?.result?.songs) ? body.result.songs : []
+    const seen = new Set(p.songs.map((s) => String(s.id)))
+    for (const item of songs) {
+      const s = normalizeAddSong(item)
+      if (s.id && !seen.has(String(s.id))) {
+        seen.add(String(s.id))
+        p.songs.push(s)
+      }
+    }
+    p.offset += songs.length
+    p.hasMore = songs.length === 20
+    await enrichPickerPrivileges(p.songs.map((s) => s.id))
+    p.status = `关键词「${p.keyword}」：已加载 ${p.songs.length} 首`
+  } catch (error) {
+    if (token === p.token) p.error = error.message
+  }
+  if (token === p.token) p.loading = false
+  renderPickerBody()
+}
+
+function renderPickerBody() {
+  const bodyEl = $('picker-body')
+  const moreBtn = $('picker-more')
+  const statusEl = $('picker-status')
+  const hint = $('picker-api-hint')
+  if (!bodyEl) return
+  const p = state.picker
+  if (hint) {
+    const hints = {
+      search: 'GET /cloudsearch + GET /listentogether/multi/song/privilege/check',
+      rcmd: 'GET /listentogether/multi/playlist/song/rcmd（裸数组推荐）+ GET /playlist/track/all（分页曲目，推荐置顶去重）',
+      playlists: 'GET /user/playlist（歌单列表；specialType=5 是我喜欢的音乐）',
+      playlistTracks: `GET /playlist/track/all?id=${p.selectedPlaylistId || ''}`,
+    }
+    hint.textContent = hints[p.tab] || ''
+  }
+  if (p.loading && !(p.tab === 'search' && p.songs.length) && !(p.tab === 'rcmd' && p.tracks.length)) {
+    bodyEl.innerHTML = '<p class="meta">加载中…</p>'
+    if (moreBtn) moreBtn.hidden = true
+    if (statusEl) statusEl.textContent = '加载中…'
+    return
+  }
+  if (p.error && !p.tracks.length && !p.songs.length) {
+    bodyEl.innerHTML = `<p class="meta" style="color:var(--accent)">加载失败：${escapeHtml(p.error)}（可能需要登录态）</p>`
+    if (moreBtn) moreBtn.hidden = true
+    if (statusEl) statusEl.textContent = '加载失败'
+    return
+  }
+
+  if (p.tab === 'playlists') {
+    bodyEl.innerHTML = p.playlists.length
+      ? p.playlists
+          .map(
+            (pl) => `<div class="picker-row" data-picker-playlist="${escapeHtml(String(pl.id))}" data-pl-name="${escapeHtml(pl.name)}" style="cursor:pointer">
+          ${pl.coverImgUrl || pl.picUrl ? `<img src="${escapeHtml(imgUrl(pl.coverImgUrl || pl.picUrl, 80))}" alt="" />` : '<span></span>'}
+          <div><div class="picker-title">${escapeHtml(pl.name)}${Number(pl.specialType) === 5 ? ' <span class="badge-rcmd">喜欢</span>' : ''}</div>
+          <div class="picker-sub">${pl.trackCount ?? '-'} 首 · id=${escapeHtml(String(pl.id))}</div></div>
+          <button type="button" data-picker-open-pl="${escapeHtml(String(pl.id))}" data-pl-name="${escapeHtml(pl.name)}">看曲目</button>
+        </div>`,
+          )
+          .join('')
+      : '<p class="meta">（暂无歌单）</p>'
+    if (moreBtn) moreBtn.hidden = true
+    if (statusEl) statusEl.textContent = p.status
+    return
+  }
+
+  const list = p.tab === 'search' ? p.songs : p.tracks
+  const rcmdIds = new Set((p.rcmdSongs || []).map((s) => String(s.id)))
+  bodyEl.innerHTML = list.length
+    ? list
+        .map((s, index) => {
+          const canRcmd = p.privileges ? p.privileges[s.id]?.canRcmd : undefined
+          const restricted = canRcmd !== undefined && canRcmd !== true
+          const isRcmd = rcmdIds.has(String(s.id))
+          return `<div class="picker-row${restricted ? ' restricted' : ''}" data-key="${escapeHtml(s.id)}">
+          ${s.coverUrl ? `<img src="${escapeHtml(imgUrl(s.coverUrl, 80))}" alt="" loading="lazy" />` : '<span></span>'}
+          <div>
+            <div class="picker-title">${isRcmd ? '<span class="badge-rcmd">荐</span>' : ''}${escapeHtml(s.name)}</div>
+            <div class="picker-sub">${escapeHtml(s.artists.map((a) => a.name || a).filter(Boolean).join(' / '))}${
+              isRcmd && s.rcmdTag ? ' · ' + escapeHtml(s.rcmdTag) : ''
+            }</div>
+          </div>
+          <button type="button" data-picker-add="${escapeHtml(s.id)}" ${restricted ? 'disabled title="版权/权限受限（canRcmd!=true）"' : 'data-write="1"'}>${
+            restricted ? '受限' : '推荐'
+          }</button>
+        </div>`
+        })
+        .join('')
+    : `<p class="meta">${p.tab === 'search' ? '输入关键词点搜索（或回车）' : '（暂无歌曲）'}</p>`
+  if (moreBtn) moreBtn.hidden = !p.hasMore || p.loading
+  if (statusEl) statusEl.textContent = p.status || ''
 }
 
 // ── 动作绑定 ────────────────────────────────────────────────
 
 const actions = {
   sample: () => loadSample(),
+  simRoom: () => enterSimRoom(),
+  simDrift: () => {
+    if (!offlineSim || !state.offlineSim) {
+      log('「注入进度偏差」只在离线活房间模式下有效（先点「离线活房间（免登录）」）')
+      return
+    }
+    offlineSim.injectDrift(8)
+    log('已向模拟服务端注入 +8s 进度偏差：观察本地播放器在下一秒硬 seek 对齐')
+  },
+  openPicker: () => openPickerModal('search'),
+  closePicker: () => closePickerModal(),
+  closeMemberCard: () => {
+    state.memberCard.open = false
+    renderMemberCard()
+  },
+  queueMore: async () => {
+    await syncQueue({ append: true })
+  },
+  chatOlder: async () => {
+    await syncChat({ older: true })
+  },
   status: () => syncStatus(),
   heartbeat: () => syncHeartbeat(),
   queue: () => syncQueue(),
@@ -1161,6 +2061,7 @@ const actions = {
     store.apply('songMeta', song || {}, {
       now: Date.now(),
       source: 'song/detail',
+      songId: String(songId),
     })
   },
   im: () => connectIm(),
@@ -1212,10 +2113,18 @@ const actions = {
     return observe(roomId, $('observe-chat').value.trim())
   },
   match: () => {
+    if (state.offlineSim) {
+      log('离线模拟房间不进真实匹配池（点「离线样例（静态）」退出模拟）')
+      return
+    }
     if (!canWrite()) return
     return runMatch(Number($('match-seconds').value) || 60)
   },
   createRoom: async () => {
+    if (state.offlineSim) {
+      log('当前在离线模拟房间：点「离线样例（静态）」或重新加载页面即可退出模拟，再对真实账号建房')
+      return
+    }
     if (!canWrite()) return
     const songId = $('create-song-id').value.trim()
     const type = $('create-type').value || '1'
@@ -1249,6 +2158,10 @@ const actions = {
     render()
   },
   join: async () => {
+    if (state.offlineSim) {
+      log('当前在离线模拟房间，「加入」只针对真实房间（先点「离线样例（静态）」退出模拟）')
+      return
+    }
     // 加入房间是写操作，但它是「旁观 → 成员」的转换，所以允许在旁观态触发
     if (!canWrite({ allowObserver: true })) return
     const roomId = store.room.roomId
@@ -1297,6 +2210,16 @@ const actions = {
     )
   },
   exit: async () => {
+    if (state.offlineSim) {
+      leaveSimMode()
+      store.reset()
+      state.mode = 'none'
+      state.roomId = ''
+      state.chatRoomId = ''
+      await loadSample()
+      log('已退出离线模拟房间')
+      return
+    }
     if (!canWrite()) return
     const roomId = store.room.roomId
     if (!roomId) {
@@ -1322,60 +2245,57 @@ const actions = {
   songOp: async (op) => {
     if (!canWrite()) return
     const roomId = store.room.roomId
-    const songId = op.songId
-    const bizId = op.bizId || 0
-    if (!roomId || !songId) {
-      log('操作需要房间和歌曲', 'err')
-      return
-    }
-    const code = { top: 2, delete: 7, cut: 4, like: 3 }[op.op]
-    if (!code) return
-    const body = await api.songOperate(roomId, code, { songId, bizId })
-    capture('songOperate', { roomId, operate: code, songId }, body)
-    const result = body?.data?.result
-    if (result === false) {
-      log('操作失败：' + (body?.data?.failedMsg || body?.msg || '未知'), 'err')
-      return
-    }
-    const label = { top: '顶歌', delete: '删除', cut: '切歌', like: '点赞' }[op.op]
-    log(`${label}成功：${songId}`)
+    const code = { top: SONG_OPERATE.TOP, delete: SONG_OPERATE.DELETE }[op.op]
+    if (!code || !roomId) return
+    const body = await runSongOperate(code, {
+      requested: { songId: op.songId, bizId: op.bizId || '' },
+    })
+    if (!body || body?.data?.result === false) return
+    log(`${op.op === 'top' ? '顶歌' : '删除'}成功：${op.songId}`)
     await syncQueue().catch(() => {})
     await syncPlayed().catch(() => {})
   },
   addSong: async () => {
+    const ok = await quickAddSong($('add-song-id').value)
+    if (ok) $('add-song-id').value = ''
+  },
+  cutSong: async () => {
     if (!canWrite()) return
-    const roomId = store.room.roomId
-    const songId = $('add-song-id').value.trim()
-    if (!roomId || !songId) {
-      log('加歌需要房间和歌曲 id', 'err')
-      return
-    }
-    // 先查能不能被推荐（多人一起听的歌有版权限制）
-    const check = await api.songPrivilegeCheck(JSON.stringify([songId]))
-    const priv = check?.data?.songPirviledgeMap?.[songId] || {}
-    if (priv.canRcmd === false) {
-      log('这首歌不能多人一起听（canRcmd=false）', 'err')
-      return
-    }
-    const body = await api.songOperate(roomId, 1, { songId, bizId: 0 })
-    capture('songOperate', { roomId, operate: 1, songId }, body)
-    if (body?.data?.result === false) {
-      log('加歌失败：' + (body?.data?.failedMsg || body?.msg || '未知'), 'err')
-      return
-    }
-    log('已加歌：' + songId)
-    $('add-song-id').value = ''
+    // operate=4 切掉**服务端当前曲**：song-op.mjs 用 view.nowPlaying，不受本地 ahead 影响
+    const body = await runSongOperate(SONG_OPERATE.CUT)
+    if (!body || body?.data?.result === false) return
+    log('切歌请求已受理：' + (body?.data?.toast || '等服务端切换并推 30000 帧'))
+    setTimeout(() => {
+      syncStatus().catch(() => {})
+      syncQueue().catch(() => {})
+    }, 800)
+  },
+  topCurrentSong: async () => {
+    if (!canWrite()) return
+    const body = await runSongOperate(SONG_OPERATE.TOP)
+    if (!body || body?.data?.result === false) return
+    log('已 UP 服务端当前曲')
     await syncQueue().catch(() => {})
   },
-  played: async () => {
-    const roomId = store.room.roomId
-    if (!roomId) return
-    const body = await withEpoch(() => api.playedSongList(roomId, { sort: 2, size: 50 }))
-    if (!body) return
-    capture('played', { roomId }, body)
-    store.apply('played', body, { now: Date.now(), source: 'played/song/list' })
-    state.lastSync.played = Date.now()
+  heartSong: async () => {
+    if (!canWrite()) return
+    const view = store.view()
+    const songId = view.nowPlaying.songId
+    if (!songId || !store.room.roomId) {
+      log('红心需要：房间 + 服务端当前歌曲', 'err')
+      return
+    }
+    // 官方红心链路：先 /song/like 写账号喜欢列表，成功后再发 operate=5 房间广播
+    const likeBody = await api.songLike(songId, true)
+    capture('songLike', { songId }, likeBody)
+    if (likeBody?.code !== 200) {
+      log('红心喜欢失败：' + (likeBody?.msg || likeBody?.message || '未知'), 'err')
+      return
+    }
+    const body = await runSongOperate(SONG_OPERATE.RED_HEART)
+    log(`已红心「${view.nowPlaying.title || songId}」：账号喜欢已写入` + (body ? '，房间红心广播已发送' : ''))
   },
+  played: async () => syncPlayed(),
   playToggle: () => player.toggle(),
   forceSync: () => {
     const result = player.align(store.room.playback, { force: true })
@@ -1406,11 +2326,24 @@ const actions = {
       log('发言需要：房间、聊天室号、文本', 'err')
       return
     }
-    const body = await api.chatSend({ roomId, chatRoomId, text })
-    capture('chatSend', { roomId }, body)
+    // 乐观上屏：先插入本地消息，失败撤回并还原输入框
+    const localId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const author = localAuthor()
+    store.apply('localChat', {
+      message: { id: localId, ...author, text, ts: Date.now() },
+    })
     $('chat-text').value = ''
-    log('已发送：' + text)
-    await syncChat()
+    try {
+      const body = await api.chatSend({ roomId, chatRoomId, text })
+      capture('chatSend', { roomId }, body)
+      log('已发送：' + text)
+      scheduleChatReconcile()
+      if (state.offlineSim) await syncChat()
+    } catch (error) {
+      store.apply('localChatRemove', { id: localId })
+      if (!$('chat-text').value) $('chat-text').value = text
+      log('发送失败（已撤回本地消息）：' + error.message, 'err')
+    }
   },
   likeSong: async () => {
     if (!canWrite()) return
@@ -1558,11 +2491,165 @@ function bind() {
   })
 
   $('clear').addEventListener('click', () => {
+    leaveSimMode()
     record.length = 0
     store.reset()
     state.candidates = []
     log('已清空录制与模型')
   })
+
+  // 点成员看推荐详情卡片（room/user/info）
+  const memberList = $('member-list')
+  if (memberList) {
+    memberList.addEventListener('click', (event) => {
+      const row = event.target.closest('[data-member-uid]')
+      if (!row) return
+      const uid = row.getAttribute('data-member-uid')
+      const member = store.room.members.list.find((m) => m.uid === uid) || {}
+      openMemberCard(uid, member)
+    })
+  }
+
+  // 聊天里的「加歌」按钮（推荐/互动卡片或富文本深链 songId）
+  const chatListEl = $('chat-list')
+  if (chatListEl) {
+    chatListEl.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-card-add]')
+      if (!btn) return
+      event.stopPropagation()
+      quickAddSong(btn.getAttribute('data-card-add'))
+    })
+  }
+
+  // 弹层背景点击关闭 / Esc 关闭
+  for (const id of ['member-modal', 'picker-modal']) {
+    const modal = $(id)
+    if (modal) {
+      modal.addEventListener('click', (event) => {
+        if (event.target !== modal) return
+        if (id === 'member-modal') actions.closeMemberCard()
+        else closePickerModal()
+      })
+    }
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      if (state.picker.open) closePickerModal()
+      if (state.memberCard.open) actions.closeMemberCard()
+    }
+  })
+
+  // 选歌面板交互（tab / 搜索 / 加载更多 / 点歌行推荐 / 选歌单）
+  for (const btn of document.querySelectorAll('[data-picker-tab]')) {
+    btn.addEventListener('click', () =>
+      selectPickerTab(btn.getAttribute('data-picker-tab')),
+    )
+  }
+  const pickerSearchBtn = $('picker-search-btn')
+  if (pickerSearchBtn) pickerSearchBtn.addEventListener('click', runPickerSearch)
+  const pickerKeyword = $('picker-keyword')
+  if (pickerKeyword) {
+    pickerKeyword.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') runPickerSearch()
+    })
+  }
+  const pickerMoreBtn = $('picker-more')
+  if (pickerMoreBtn) {
+    pickerMoreBtn.addEventListener('click', () => {
+      const p = state.picker
+      if (p.tab === 'search') loadPickerSearchMore()
+      else if (p.tab === 'rcmd') loadRcmdPlaylistPage(true)
+      else if (p.tab === 'playlistTracks' || p.tab === 'playlists') {
+        if (p.selectedPlaylistId) {
+          loadPlaylistTracksPage(
+            p.selectedPlaylistId,
+            p.selectedPlaylistName,
+            true,
+          )
+        }
+      }
+    })
+  }
+  const pickerBody = $('picker-body')
+  if (pickerBody) {
+    pickerBody.addEventListener('click', (event) => {
+      const addBtn = event.target.closest('[data-picker-add]')
+      if (addBtn) {
+        event.stopPropagation()
+        if (!canWrite()) return
+        addBtn.disabled = true
+        quickAddSong(addBtn.getAttribute('data-picker-add')).finally(() => {
+          addBtn.disabled = false
+        })
+        return
+      }
+      const openPl = event.target.closest('[data-picker-open-pl]')
+      const rowPl = event.target.closest('[data-picker-playlist]')
+      const target = openPl || rowPl
+      if (target) {
+        const id =
+          target.getAttribute('data-picker-open-pl') ||
+          target.getAttribute('data-picker-playlist')
+        const name =
+          target.getAttribute('data-pl-name') ||
+          target.textContent.trim().slice(0, 20)
+        loadPlaylistTracksPage(id, name, false)
+      }
+    })
+  }
+
+  // 本地进度条拖动跳转
+  const seekBar = $('seek-bar')
+  if (seekBar) {
+    seekBar.addEventListener('input', () => {
+      seekDragging = true
+      const durMs = player.durationMs ? player.durationMs() : 0
+      const text = $('local-progress-text')
+      if (text && durMs) {
+        const targetSec = (Number(seekBar.value) / 1000) * (durMs / 1000)
+        text.textContent = `${fmtTime(targetSec * 1000)} / ${fmtTime(durMs)}`
+      }
+    })
+    const commitSeek = () => {
+      if (!seekDragging) return
+      seekDragging = false
+      const durMs = player.durationMs ? player.durationMs() : 0
+      if (durMs) {
+        const targetSec = (Number(seekBar.value) / 1000) * (durMs / 1000)
+        if (player.seekTo(targetSec)) {
+          log(`本地手动跳转到 ${targetSec.toFixed(1)}s`)
+        }
+      }
+    }
+    seekBar.addEventListener('change', commitSeek)
+    seekBar.addEventListener('pointerup', commitSeek)
+  }
+
+  // 已播排序切换
+  const playedSort = $('played-sort')
+  if (playedSort) {
+    playedSort.addEventListener('change', () => {
+      state.playedSort = Number(playedSort.value) || 1
+      syncPlayed().catch((error) => log('已播刷新失败：' + error.message, 'err'))
+    })
+  }
+
+  // 聊天输入框回车直接发送
+  const chatInput = $('chat-text')
+  if (chatInput) {
+    chatInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault()
+        actions.chatSend().catch(() => {})
+      }
+    })
+  }
+
+  // 调试面板展开时刷新一次大 JSON
+  const debugDetails = $('model') && $('model').closest('details')
+  if (debugDetails) {
+    debugDetails.addEventListener('toggle', () => renderDebug())
+  }
 }
 
 function render() {
@@ -1580,10 +2667,18 @@ store.subscribe(() => {
   player.align(store.room.playback)
   const songId = store.room.playback.song?.songId
   if (songId && !store.room.playback.songMeta) syncSongMeta(songId)
+  if (songId && state.lyrics.songId !== String(songId)) syncLyrics(songId)
 })
 bind()
 render()
 initEmoji()
+
+// 本地轻量 tick（250ms）：推进离线虚拟时钟 + 本地进度显示 + 歌词当前行高亮
+setInterval(() => {
+  player.tick()
+  renderLocalProgress()
+  renderLyrics()
+}, 250)
 
 // URL 参数：?observe=<roomId>&chat=<chatRoomId> 直接进入旁观模式
 //（可分享的链接；不带参数时默认加载离线样例）
@@ -1617,6 +2712,9 @@ state.invite = {
 
 // 启动顺序很重要：**先**判登录态并尝试恢复「已在房间里」的房间，
 // 确实没有房间时才加载离线样例——否则样例会把刚恢复的真实房间覆盖掉。
+if (params.get('sim') === '1') {
+  enterSimRoom().catch((error) => log('进入离线活房间失败：' + error.message, 'err'))
+} else {
 detectAuth().then(async () => {
   if (inviteRoomId) {
     await observe(inviteRoomId, '')
@@ -1630,3 +2728,4 @@ detectAuth().then(async () => {
   }
   await loadSample().catch((error) => log('样例加载失败：' + error.message, 'err'))
 })
+}

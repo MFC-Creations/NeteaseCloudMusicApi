@@ -694,6 +694,37 @@ IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
 - `samples/listen-together-chat-sample.json`：离线聊天样例（文本 / 行内文字表情 / 一起听贴纸 /
   自定义表情降级文案 / 推荐与点赞互动）。
 
+## 5.17 向独立项目（ncm-multi-listen）学习的一轮升级（2027-01-02 深夜）
+
+参考独立项目 `ncm-multi-listen` 的真实账号踩坑记录，把属于「契约/模型」的精华吸收进了本 demo（**没有照搬它的整体 UI**，保持我们的卡片调试台 + 模型纯净 + 目录自包含）：
+
+1. **离线活房间模拟器**（`js/offline-sim.mjs`）：
+   - 点「**离线活房间（免登录）**」或带 **`?sim=1`** 打开，**不需要 cookie、不碰真实账号**；
+   - 通过 `api.mjs` 的 `state.transport` 钩子把模拟器的 `request(route, params)` 接入，页面其余 `api.*`、模型、store、同步算法全部走与真实房间相同的路径；
+   - 模拟进度推进、到时长自动切歌、定期广播 30000 / 30005 / 30008 与聊天帧；本地播放器切到 `virtual: true`（虚拟时钟，不依赖音频解码）；
+   - 模拟器内写操作默认放行（`canWrite()` 对离线模拟直接 true），点「离线样例（静态）」或「清空」即退出模拟并恢复真实 transport。
+   - 「**模拟偏差+8s**」按钮：把模拟服务端进度拨快 8 秒，现场验证硬 seek 纠偏。
+2. **模型层修正**：
+   - 聊天主键优先 `serverExt.msgId`（历史 `record.serverExt.msgId` 与 IM `custom.serverExt.msgId` 同源；顶层 `msgId` 实测恒为 `null`）。双方都有 id 时只按 id 合并，**不同 id 的同文本消息不再被 2s 窗口误合并**；无主键系统提示退回 3s 窗口兜底。
+   - **乐观聊天**：`localChat` / `localChatRemove` 进 store，发送先上屏、失败撤回还原输入框，成功后 0.4/1.4/3.2s 拉历史对账；贴纸也走本地乐观上屏。
+   - **播放准入统一**：version 落后或（有 `tSend` 时）同版本采样中点更旧的整块跳过；同曲进度防倒退只挡 `playedTime` 不回退赞数/版本；**`heartbeat` 接受进度时刷新 `sampledAt/sampledRtt`**（修旧 `sampledAt` 重复外推）；`30008` 不再无条件覆盖版本和进度；`selectView` 对超过 15s 的样本停止外推。
+   - **换歌清理元数据**：换歌立即清 `songMeta` 并置 `songMetaMissing`，`applySongMeta` 按 `ctx.songId` 丢弃迟到的旧歌响应；在 `/song/detail` 未返回前用队列同曲标题/封面兜底显示。
+   - **消息维度补齐**：`pinnedMessage`（PIN 条）与 `chat.cursor/more`（「更早」游标翻页，保持滚动位置）、队列 `uped`/`selfRcmd`、歌曲卡片 `song` 与 `suggestSongId`、系统/普通消息边界（`!uid || msgType===1` 居中）、贴纸图正常渲染时不显示「升级 App」占位文案。
+   - **IM latin1 乱码保守修复 `fixMojibake`**（此前 README 写了但模型里漏实现，这次真正补上并测了）。
+3. **播放器修正**（`player.mjs` / `sync.mjs`）：
+   - 补上真正落盘的 **`playbackMatchesCurrent` 当前曲校验**（`align` 前先比本地当前曲与服务端采样曲，不匹配 skip；本地未加载完新音频时不拿旧 `audio.currentTime/duration` 去 seek）；
+   - 本地自然播完自动切歌开启 **15s 宽限窗口**：只忽略仍停在刚播完那首的旧快照，服务端一旦切到别的歌立即跟随；`predictNext` 按 `bizId` 优先匹配；
+   - 音质阶梯 `exhigh → standard` 降级 + `http→https` 升级 + URL 缓存与 `loadSeq` 防快速切歌竞态。
+4. **交互与渲染**（借鉴的小模块都是纯函数、零外部依赖）：
+   - `js/morph.mjs`：按 `data-key` 的轻量 DOM 增量更新，列表刷新不再重建 `<img>`（实测节点复用、不闪烁）；
+   - `js/lyrics.mjs`：**歌词面板**（`/lyric/new`）。**重点实测发现**：`/lyric/new` 的 `lrc.lyric` 常是换行分隔的 YRC JSON 行（`{"t":...,"c":[{"tx":...}]}`），不是纯 LRC！consumer 用纯 LRC 正则解析晴天只拿到 1 行垃圾文本；`lyrics.mjs` **两种格式都兼容**，同一首歌能正确解析出 62 行；
+   - `js/song-op.mjs`：**切歌 `operate=4` 打服务端当前曲**（移除了原先队列行上误导性的「切歌」按钮，只保留顶/删）；操作区拆成 👍 点赞（`operate=3`）、♥ 红心（`/song/like` 写喜欢列表 + `operate=5` 广播，注意 `/like` 是电台喜欢！）、↑ UP、切歌（`operate=4`）；
+   - `js/picker-songs.mjs` + **选歌/推荐面板**：`搜索`（`/cloudsearch` + `canRcmd` 批量预检，`canRcmd !== true` 整行置灰禁用）、`歌单推荐（置顶）`（推荐裸数组置顶打「荐」标 + `/playlist/track/all` 曲目分页并过滤重叠）、`我的歌单`（`/user/playlist`，`specialType=5` 识别喜欢歌单）；
+   - `js/member-card.mjs`：点成员行弹「成员推荐卡」（`room/user/info`：`共推荐 N 首 · 获赞 N` + 已播/待播分栏）；
+   - `js/media.mjs`：封面/头像 URL 加 `?param=宽y高`，小图不再下载原尺寸大图；
+   - `im.mjs`：补 `onconnect` 真在线判定、15s 连接超时、指数退避自动重连（房间关闭/被踢/401/403 不重连）。
+5. **反向避坑（没有照抄 consumer 的地方）**：保留了我们的 `mainStateText`/`mainStateUids`/`resolveChatText`（consumer 模型里删掉了）、`type: IM_TYPE.CHAT` 与 `msgType` 分离，以及模型零外部 import（不引 HTML 组件进模型）。
+
 ## 6. 目录结构与运行方式
 
 | 文件 | 职责 |
@@ -710,6 +741,13 @@ IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
 | `public/listen_together_multi/js/pic-id.mjs` | 纯 JS MD5 + picId → CDN URL |
 | `public/listen_together_multi/js/emoji-text.mjs` | 静态文字表情表（小黄脸 60 + 多多西西 23） |
 | `public/listen_together_multi/js/app.mjs` | 页面逻辑：按钮 → api → `store.apply` → 渲染 |
+| `public/listen_together_multi/js/morph.mjs` | 轻量 keyed DOM 增量渲染（`morph(el, html)`，防图片闪烁） |
+| `public/listen_together_multi/js/lyrics.mjs` | 歌词解析（兼容 `/lyric/new` 的 YRC JSON 行与 `/lyric` 标准 LRC）与当前行定位 |
+| `public/listen_together_multi/js/song-op.mjs` | `song/operate` 目标曲目解析（`operate=4` 打服务端当前曲等） |
+| `public/listen_together_multi/js/picker-songs.mjs` | 选歌歌形归一、推荐裸数组解析、推荐置顶去重合并 |
+| `public/listen_together_multi/js/member-card.mjs` | 成员推荐详情归一（`room/user/info`） |
+| `public/listen_together_multi/js/media.mjs` | 网易云图片 CDN `?param=宽y高` 尺寸参数 |
+| `public/listen_together_multi/js/offline-sim.mjs` | **离线活房间模拟器**（免登录、纯前端、模拟 IM 帧与路由响应） |
 | `public/listen_together_multi/samples/listen-together-chat-sample.json` | 离线聊天样例（含表情消息） |
 | `public/social_demo/` | 社交表情管理页：分组 / 分页 / 收藏 / 删除 / 上传 / 评论大表情 |
 
@@ -897,7 +935,7 @@ for (const uid of ['0', creatorId, memberUid]) {
 
 | 帧 | 位置 | 说明 |
 |---|---|---|
-| 聊天 | **帧顶层** `text`（顶层 `type` 是字符串 `'text'`） | 互动消息顶层 `text` 只是一个空格，真文案在 `serverExt.imChatRoomMsgBody.text` |
+| 聊天 | **帧顶层** `text`（顶层 `type` 是字符串 `'text'`） | 互动消息顶层 `text` 是空格，真文案在 `serverExt.imChatRoomMsgBody.text`；**消息主键在 `serverExt.msgId`**（与历史同源，去重首选） |
 | 30000 播放 | `serverExt.content` | `playSong` / `playedTime` / `version` |
 | 30005 成员 | `serverExt.content` | `onlineUserInfos` 是**子集**，全量要另外拉 |
 | 30006 标签 | `serverExt.content` | `tagList` |
@@ -910,15 +948,25 @@ for (const uid of ['0', creatorId, memberUid]) {
 - 搜歌用 `/cloudsearch`（旧 `/search` 的结果没有专辑 `picUrl`，封面会全空）。
 - 房间页顶部那个「N 人在听」的绿色胶囊是 `rn-colisteners` 的**在听星环**（按歌曲找同听的人），**不是**多人一起听房间——两者接口撞名。
 - 昵称/uid 这类大 ID 一律按字符串处理（`JSON.parse` 会把 15 位以上的 ID 舍入）。
-- IM 文本偶发 latin1 乱码，需要修一下（`Buffer.from(s, 'latin1').toString('utf8')`）。
+- IM 文本偶发 latin1 乱码：**不要无脑 `latin1→utf8`**（会弄坏正常文本）；模型已内置 `fixMojibake`（只在无中文且能严格按 UTF-8 解码出中文时替换）。
 
-## 7. 跑测试
+## 8. 跑测试
 
 ```bash
-pnpm exec mocha -r intelli-espower-loader -t 60000 test/listen-together-room-model.test.js --exit
+pnpm exec mocha -r intelli-espower-loader -t 20000 \
+  main.test.js test/listentogether-multi.test.js test/im-polling.test.js \
+  test/listen-together-room-model.test.js test/listen-together-emoji.test.js \
+  test/listen-together-im.test.js test/listen-together-features.test.js \
+  test/listen-together-offline-sim.test.js --exit
 ```
 
-纯离线单测（不联网），覆盖快照 / 心跳 / 队列 / 成员 / IM 消息 / 匹配事件 / 歌名补齐 / `describe` / store 分发。
+纯离线单测（不联网；当前共 **144** 条通过），覆盖快照/心跳/队列/成员/IM/聊天去重与乐观上屏、emoji/picId 算法、NIM LBS 地址解析、歌词（YRC JSON + LRC）、切歌/红心目标解析、选歌推荐置顶、成员卡、模拟器契约，以及用假 `Audio` 测播放器的「切歌跳尾守卫」与 15s 宽限窗口。
+
+**浏览器端到端也测过**：
+- 离线活房间（不带 `NETEASE_COOKIE` 启动服务）10/10 项交互检查通过、桌面与 390px 移动端均无横向溢出、最大图片 140px；
+- 真实账号建**私房**冒烟：LBS 解析连上 `chatwl*`、乐观聊天与历史回声合并为 1 条、贴纸大图渲染、`morph` 保留原图片节点、👍 与 ♥ 红心链路成功，结束后已自动退房清理。
+
+纯离线单测覆盖快照 / 心跳 / 队列 / 成员 / IM 消息 / 匹配事件 / 歌名补齐 / `describe` / store 分发。
 注意：**测试里的样本是手写的快照结构，不是线上真实响应**——单测通过不等于形状对，真实形状要靠 §5.6 的采集来确认。
 
 > ⚠️ `intelli-espower-loader` 会用老解析器改写源码，测试里**不要在 `it()` 回调里写 `await import(...)`**
