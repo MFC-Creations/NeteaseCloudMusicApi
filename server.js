@@ -386,10 +386,7 @@ async function constructServer(moduleDefs) {
         }
 
         // 上游往返时序：前端据此算精确 RTT（见 util/listen-together/sync.mjs）
-        res.set(
-          'X-LT-Sent-At',
-          String(moduleResponse.sentAt || Date.now()),
-        )
+        res.set('X-LT-Sent-At', String(moduleResponse.sentAt || Date.now()))
         res.set('X-LT-Recv-At', String(moduleResponse.recvAt || Date.now()))
 
         const cookies = moduleResponse.cookie
