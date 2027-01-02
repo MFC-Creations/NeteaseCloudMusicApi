@@ -8,7 +8,7 @@
  *
  * 数据都进同一个房间对象模型（room-model.mjs），界面只读模型。
  */
-import { createStore } from '/listen-together/room-store.mjs'
+import { createStore } from './room-store.mjs'
 import * as api from './api.mjs'
 import { createImConnection } from './im.mjs'
 import { createPlayer } from './player.mjs'

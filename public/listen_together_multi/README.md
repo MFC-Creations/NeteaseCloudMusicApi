@@ -638,6 +638,8 @@ IM 推送帧没有往返，用**到达时刻**当采样时刻，RTT = 0。）
 | `public/listen_together_multi/css/tokens.css` | 页面样式 |
 | `public/listen_together_multi/js/room-model.mjs` | **房间对象模型**：纯函数，无 DOM、无请求、无副作用 |
 | `public/listen_together_multi/js/room-store.mjs` | 持有房间对象、apply 分发、订阅通知、变更日志（journal） |
+| `public/listen_together_multi/js/sync.mjs` | 进度对齐算法（纯函数）：采样中点、硬 seek 判定、下一首预测 |
+| `public/listen_together_multi/js/player.mjs` | 本地播放器：本地列表、下一首预测与重建、硬 seek 对齐 |
 | `public/listen_together_multi/js/api.mjs` | 本仓库路由的薄封装：GET + 自动 `timestamp` + 可选 cookie |
 | `public/listen_together_multi/js/im.mjs` | 云信 NIM 聊天室连接（CDN SDK + generation 失效旧回调） |
 | `public/listen_together_multi/js/app.mjs` | 页面逻辑：按钮 → api → `store.apply` → 渲染 |
@@ -651,8 +653,9 @@ node app.js
 - **cookie**：可以留空——服务端 `util/option.js` 会回退到环境变量 `NETEASE_COOKIE`；
   也可以在页面输入框手填，点「保存 cookie」存进 `localStorage`（key `lt_cookie`），之后每个请求都带 `cookie=` 查询参数。
 - **防缓存**：`api.mjs` 每次请求自动追加 `timestamp`，绕开服务端 2 分钟响应缓存。
-- 这一版是**模型调试台，不是成品界面**。正式 UI 计划：等数据形状确认后做房间页（当前播放 / 待播队列 / 成员 / 聊天 / 权限与冷却），
-  每个面板都建立在「字段来源 + 完整性标记」之上，而不是直接读接口——partial 数据要用占位，不能当成全量渲染。
+- 页面是**房间视图**（当前播放 / 待播队列 / 已播 / 成员 / 聊天 / 房间信息 / 候选房号），
+  每个面板都建立在「字段来源 + 完整性标记」之上，而不是直接读接口——partial 数据要标出来，不能当成全量渲染。
+- `js/` 下的模型层是**自包含**的（相对路径引用），整目录复制到别的项目即可用，不必依赖本仓库的包路径。
 
 ## 7. 怎么把它接进你自己的播放器
 
@@ -675,22 +678,24 @@ POST /listentogether/multi/match?…   /match/ack   /match/cancel   （匹配相
 
 形状与坑见 `public/docs/home.md` 的「多人一起听相关」整章。
 
-**B. 想要数据层**——房间对象模型是**纯函数、无 DOM 依赖**，放在 `util/listen-together/`
-（不在 `public/` 里：有些打包场景会裁掉 `public`，而 npm `files` 一直带着 `util`）：
+**B. 想要数据层**——房间对象模型是**纯函数、无 DOM 依赖**，就在 demo 目录里
+（`public/listen_together_multi/js/`，ESM）：
 
 ```js
-// Node（Node 22.12+ 支持 require(esm)）
-import { createRoom, applyStatusSnapshot, selectView } from '@mf-creations/neteasecloudmusicapi/listen-together'
-const model = require('@mf-creations/neteasecloudmusicapi/util/listen-together/room-model.mjs')
-// 浏览器（服务端把该目录挂在 /listen-together 下）
-import { createRoom } from '/listen-together/room-model.mjs'
+// 浏览器（相对 import，或整目录拷走）
+import { createRoom, applyStatusSnapshot, selectView } from './js/room-model.mjs'
+// Node（22.12+ 支持 import/require ESM）
+const model = await import('@mf-creations/neteasecloudmusicapi/public/listen_together_multi/js/room-model.mjs')
 ```
 
-**C. 想要对齐算法**——`util/listen-together/sync.mjs`（纯函数）：
+**C. 想要对齐算法**——`js/sync.mjs`（纯函数）：
 `computeServerNow` / `needHardSeek` / `predictNext`。
 
-> **要抄 demo 的话**：`public/listen_together_multi/` 下的 js 依赖
-> `/listen-together/*`（模型层），一起复制并改一下 import 路径即可。
+> **建议直接复制，不要依赖包路径**：`public/listen_together_multi/js/` 下就这 4 个模型文件
+> （room-model / room-store / sync / api），彼此用**相对路径**引用，整个目录自包含。
+> 复制到你项目里改改就能用——实测独立开发者就是这么干的（他们把模型层抄了一份改，
+> 而不是 import 包里的深层路径）；用 `@yao-pkg/pkg` 打二进制时尤其如此：
+> pkg 对 ESM 支持有限，依赖 `node_modules` 深层路径也不现实。
 
 ### 7.2 最小接入示例
 

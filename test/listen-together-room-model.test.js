@@ -6,15 +6,15 @@ let model
 let storeModule
 let sync
 try {
-  model = require('../util/listen-together/room-model.mjs')
-  storeModule = require('../util/listen-together/room-store.mjs')
-  sync = require('../util/listen-together/sync.mjs')
+  model = require('../public/listen_together_multi/js/room-model.mjs')
+  storeModule = require('../public/listen_together_multi/js/room-store.mjs')
+  sync = require('../public/listen_together_multi/js/sync.mjs')
 } catch (error) {
   const dynamicImport = new Function('specifier', 'return import(specifier)')
   before(async () => {
-    model = await dynamicImport('../util/listen-together/room-model.mjs')
-    storeModule = await dynamicImport('../util/listen-together/room-store.mjs')
-    sync = await dynamicImport('../util/listen-together/sync.mjs')
+    model = await dynamicImport('../public/listen_together_multi/js/room-model.mjs')
+    storeModule = await dynamicImport('../public/listen_together_multi/js/room-store.mjs')
+    sync = await dynamicImport('../public/listen_together_multi/js/sync.mjs')
   })
 }
 

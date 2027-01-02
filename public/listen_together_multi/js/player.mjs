@@ -9,11 +9,7 @@
  *
  * 进度对齐的算法见 sync.mjs（纯函数，可单测）。
  */
-import {
-  computeServerNow,
-  needHardSeek,
-  predictNext,
-} from '/listen-together/sync.mjs'
+import { computeServerNow, needHardSeek, predictNext } from './sync.mjs'
 
 export function createPlayer({ api, onLog = () => {}, onState = () => {} } = {}) {
   const audio = new Audio()

@@ -42,11 +42,6 @@
     "网易云音乐nodejs"
   ],
   "main": "main.js",
-  "exports": {
-    ".": "./main.js",
-    "./listen-together": "./util/listen-together/index.mjs",
-    "./*": "./*"
-  },
   "types": "./interface.d.ts",
   "repository": {
     "type": "git",

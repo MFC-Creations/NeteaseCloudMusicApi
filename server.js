@@ -197,13 +197,6 @@ async function constructServer(moduleDefs) {
    */
   app.use(express.static(path.join(__dirname, 'public')))
 
-  // 多人一起听的**可复用数据层**（纯逻辑，浏览器与 Node 都能用）
-  // 浏览器：import from '/listen-together/room-model.mjs'
-  // Node：    require('@mf-creations/neteasecloudmusicapi/listen-together')
-  app.use(
-    '/listen-together',
-    express.static(path.join(__dirname, 'util', 'listen-together')),
-  )
   /**
    * CORS & Preflight request
    */
