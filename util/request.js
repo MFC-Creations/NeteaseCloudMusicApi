@@ -519,6 +519,9 @@ const createRequest = async (uri, data, options) => {
       settings.proxy = false
     }
     // console.log(settings.headers);
+    // 记录上游往返时刻：客户端用它算「服务端进度是在往返途中采到的」，
+    // 比在浏览器里量 fetch 更准。
+    const sentAt = Date.now()
     axios(settings)
       .then(async (res) => {
         const body = res.data
@@ -634,6 +637,8 @@ const createRequest = async (uri, data, options) => {
 
         answer.status =
           answer.status > 100 && answer.status < 600 ? answer.status : 400
+        answer.sentAt = sentAt
+        answer.recvAt = Date.now()
 
         if (answer.status === 200) {
           resolve(answer)

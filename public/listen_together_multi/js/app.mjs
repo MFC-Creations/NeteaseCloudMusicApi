@@ -8,7 +8,7 @@
  *
  * 数据都进同一个房间对象模型（room-model.mjs），界面只读模型。
  */
-import { createStore } from './room-store.mjs'
+import { createStore } from '/listen-together/room-store.mjs'
 import * as api from './api.mjs'
 import { createImConnection } from './im.mjs'
 import { createPlayer } from './player.mjs'
@@ -26,6 +26,7 @@ const state = {
   observerErrors: [],
   loginRequired: false,
   auth: { loggedIn: false, anonymous: false, uid: '' },
+  metaSongId: '', // 已经补过歌名的 songId
   // 邀请链接：?invite=<roomId>&inviterUid=<uid>
   invite: { roomId: '', inviterUid: '' },
   // 写操作分层：默认只读。开启后才对「自己的房间」做写操作；
@@ -139,6 +140,8 @@ async function restoreSession() {
     log(`你已在房间 ${info.roomId}（房主 ${info.creatorId || '-'}）`)
     startTimer()
     render()
+    // 房间里有聊天室号 → 直接连上 IM（不用等用户点按钮）
+    if (state.chatRoomId) connectIm().catch(() => {})
     return true
   } catch (error) {
     log('恢复会话失败：' + error.message, 'err')
@@ -149,10 +152,13 @@ async function restoreSession() {
 // ── 数据同步 ────────────────────────────────────────────────
 
 async function syncStatus() {
-  const tSend = Date.now()
-  const body = await withEpoch(() => api.statusGet())
+  const timing = {}
+  const localSend = Date.now()
+  const body = await withEpoch(() => api.statusGet(timing))
   if (!body) return
-  const tRecv = Date.now()
+  // 服务端给了上游往返时刻就用它（更准），否则退回浏览器自己量的
+  const tSend = timing.sentAt || localSend
+  const tRecv = timing.recvAt || Date.now()
   capture('status', {}, body)
   const info = body?.data?.multiLtRoomSnapshot?.multiRoomInfoDTO || {}
   if (info.chatRoomId) state.chatRoomId = String(info.chatRoomId)
@@ -172,10 +178,12 @@ async function syncHeartbeat() {
   if (state.mode !== 'member') return
   const roomId = store.room.roomId
   if (!roomId) return
-  const tSend = Date.now()
-  const body = await withEpoch(() => api.heartbeat(roomId))
+  const timing = {}
+  const localSend = Date.now()
+  const body = await withEpoch(() => api.heartbeat(roomId, timing))
   if (!body) return
-  const tRecv = Date.now()
+  const tSend = timing.sentAt || localSend
+  const tRecv = timing.recvAt || Date.now()
   capture('heartbeat', { roomId }, body)
   store.apply('heartbeat', body, {
     now: tRecv,
@@ -718,6 +726,22 @@ function refreshWriteButtons() {
   }
 }
 
+/** 当前播的歌变了就补一次歌名/封面（快照只给 id）。 */
+async function syncSongMeta(songId) {
+  if (!songId || state.metaSongId === songId) return
+  state.metaSongId = songId
+  try {
+    const body = await api.songDetail(songId)
+    // /song/detail(v3) 的 songs 在**顶层**
+    const song = (body?.songs || body?.data?.songs || [])[0]
+    if (song) {
+      store.apply('songMeta', song, { now: Date.now(), source: 'song/detail' })
+    }
+  } catch (error) {
+    log('取歌名失败：' + error.message, 'err')
+  }
+}
+
 // ── 动作绑定 ────────────────────────────────────────────────
 
 const actions = {
@@ -735,7 +759,9 @@ const actions = {
     }
     const body = await api.songDetail(songId)
     capture('songMeta', { songId }, body)
-    store.apply('songMeta', body?.data?.songs?.[0] || {}, {
+    // /song/detail(v3) 的 songs 在**顶层**（不是 data.songs）
+    const song = (body?.songs || body?.data?.songs || [])[0]
+    store.apply('songMeta', song || {}, {
       now: Date.now(),
       source: 'song/detail',
     })
@@ -749,11 +775,12 @@ const actions = {
       return
     }
     // 邀请链接给的 inviterUid 优先；没有就用落地页房主 / 房间成员兜底
+    // 邀请链接明确带了邀请人 → 优先用它；否则先 0（官方客户端行为）
     const candidates = [
       state.invite.inviterUid,
+      '0',
       store.room.inviterUid,
       store.room.members.list[0]?.uid,
-      '0',
     ].filter(Boolean)
     let lastError = ''
     for (const inviterUid of [...new Set(candidates)]) {
@@ -830,10 +857,13 @@ const actions = {
     }
     // inviterUid 不是随便填的：填无效 uid 会返回 MULTI_ACK_MATCH_INVALID。
     // 依次尝试：落地页房主 → 房间成员里的任意一人 → 0（最后兜底）。
+    // 顺序有讲究：**先试 0**——官方客户端匹配 ack 固定传 0（不 @ 任何人）；
+    // 传真实 uid 服务端会生成「来啦！ @ 邀请人」入场消息，而匹配房的 creator
+    // 可能是「一起听官方号」，传它就会 @ 到官方号。分享/历史房间才需要有效 uid。
     const candidates = [
+      '0',
       store.room.inviterUid,
       store.room.members.list[0]?.uid,
-      '0',
     ].filter(Boolean)
     const tried = []
     let lastError = ''
@@ -850,6 +880,7 @@ const actions = {
         await syncStatus().catch(() => {})
         startTimer()
         render()
+        if (state.chatRoomId) connectIm().catch(() => {})
         return
       }
       tried.push(inviterUid)
@@ -1107,6 +1138,8 @@ store.subscribe(() => {
   // 模型变了 → 更新本地播放列表，并按服务端进度做一次对齐判断
   player.applyModel(store.view())
   player.align(store.room.playback)
+  const songId = store.room.playback.song?.songId
+  if (songId && !store.room.playback.songMeta) syncSongMeta(songId)
 })
 bind()
 render()

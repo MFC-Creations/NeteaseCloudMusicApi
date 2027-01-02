@@ -675,16 +675,22 @@ POST /listentogether/multi/match?…   /match/ack   /match/cancel   （匹配相
 
 形状与坑见 `public/docs/home.md` 的「多人一起听相关」整章。
 
-**B. 想要数据层**——直接用房间对象模型（纯函数、无 DOM 依赖）：
+**B. 想要数据层**——房间对象模型是**纯函数、无 DOM 依赖**，放在 `util/listen-together/`
+（不在 `public/` 里：有些打包场景会裁掉 `public`，而 npm `files` 一直带着 `util`）：
 
 ```js
-// 浏览器
-import { createRoom, applyStatusSnapshot, selectView } from './js/room-model.mjs'
 // Node（Node 22.12+ 支持 require(esm)）
-const model = require('./public/listen_together_multi/js/room-model.mjs')
+import { createRoom, applyStatusSnapshot, selectView } from '@mf-creations/neteasecloudmusicapi/listen-together'
+const model = require('@mf-creations/neteasecloudmusicapi/util/listen-together/room-model.mjs')
+// 浏览器（服务端把该目录挂在 /listen-together 下）
+import { createRoom } from '/listen-together/room-model.mjs'
 ```
 
-**C. 想要对齐算法**——`js/sync.mjs`（纯函数）：`computeServerNow` / `needHardSeek` / `predictNext`。
+**C. 想要对齐算法**——`util/listen-together/sync.mjs`（纯函数）：
+`computeServerNow` / `needHardSeek` / `predictNext`。
+
+> **要抄 demo 的话**：`public/listen_together_multi/` 下的 js 依赖
+> `/listen-together/*`（模型层），一起复制并改一下 import 路径即可。
 
 ### 7.2 最小接入示例
 
@@ -746,6 +752,90 @@ const view = selectView(room)
 | 邀请成员面板 | 中 | `/multi/invite` + `mutual/follows` 已有接口 |
 | 分享落地页做成独立页面 | 低 | 现在是 `?invite=<roomId>&inviterUid=…` 的落地卡片 |
 | 扫码登录 | 低 | 仓库有 `/login/qr/*` |
+
+### 7.7 自己写播放器时，照抄这几段
+
+多数人不会 import 这个包，而是**照着 demo 抄一份改**。那就直接抄这几段——
+它们是 demo 里最容易写错、而抄对了最省事的地方。
+
+**① 播放采样合并（version 仲裁 + 同曲防倒退）**
+
+```js
+const sameSong = (a, b) => {
+  if (!a || !b) return false
+  const aBiz = String(a.songBizId || ''), bBiz = String(b.songBizId || '')
+  if (aBiz && bBiz) return aBiz === bBiz
+  return String(a.songId || '') === String(b.songId || '')
+}
+
+const acceptPlayback = (room, incoming) => {
+  const cur = room.playback
+  if (incoming.version !== undefined && cur.version && incoming.version < cur.version) return false
+  if (!room.playback.policy.noRewind) return true
+  if (sameSong(cur.song, incoming.song)
+      && incoming.playedTime !== undefined && cur.playedTime !== undefined
+      && incoming.playedTime < cur.playedTime) return false
+  return true
+}
+```
+
+**② 进度对齐（最容易写出「切歌跳尾」的地方）**
+
+```js
+// 服务端进度是在请求往返途中采到的，采样时刻取往返中点
+const target = computeServerNow({ playedTime, sampledAt, sampledRtt, now: Date.now() })
+
+// ⚠️ 必须先校验：服务端采样属于「本地当前这一首」吗？
+// 不校验的后果：本地自动切到下一首，服务端 ~1s 后才切，期间拿旧歌的进度
+// 去 seek 新歌 → 新歌直接跳到尾部 → 连续触发 ended 把后面几首也带过。
+if (!playbackMatchesCurrent(playback)) return { action: 'skip' }
+
+if (Math.abs(target - local) >= 2) audio.currentTime = target   // 硬 seek，不用变速
+```
+
+`sampledAt` / `sampledRtt` 从服务端响应头 `X-LT-Sent-At` / `X-LT-Recv-At` 取
+（本仓库已透出），比在浏览器里量 fetch 更准。
+
+**③ 匹配进房的 inviterUid 顺序**
+
+```js
+// 先试 0：官方客户端匹配 ack 固定传 0（不 @ 任何人）
+// 传真实 uid 会让服务端生成「来啦！ @ 邀请人」，而匹配房的 creator 可能是
+// 「一起听官方号」，传它就会 @ 到官方号。分享/历史房间才需要有效 uid。
+for (const uid of ['0', creatorId, memberUid]) {
+  const res = await matchAck(roomId, uid, true)
+  if (res.data.success !== false) break        // 否则 MULTI_ACK_MATCH_INVALID
+}
+```
+
+**④ 旁观（不入房）能读什么**
+
+| 数据 | 接口 | 匿名可用 |
+|---|---|---|
+| 房况预览、在场的人、在播的歌 | `/listentogether/multi/landing/info` | ✅ |
+| 全量成员 | `/listentogether/multi/match/room/user/list` | ❌ 需登录 |
+| 全量队列 | `/listentogether/multi/match/wait/song/list` | ❌ |
+| 聊天历史 | `/listentogether/multi/match/msg/history` | ❌ |
+| IM 实时帧 | `/listentogether/multi/chatroom/token` + 云信 SDK | ❌ |
+
+**⑤ IM 帧怎么分流**
+
+| 帧 | 位置 | 说明 |
+|---|---|---|
+| 聊天 | **帧顶层** `text`（顶层 `type` 是字符串 `'text'`） | 互动消息顶层 `text` 只是一个空格，真文案在 `serverExt.imChatRoomMsgBody.text` |
+| 30000 播放 | `serverExt.content` | `playSong` / `playedTime` / `version` |
+| 30005 成员 | `serverExt.content` | `onlineUserInfos` 是**子集**，全量要另外拉 |
+| 30006 标签 | `serverExt.content` | `tagList` |
+| 30008 歌曲操作 | `serverExt.content` | `zanCnt` / `upCnt` / `redHeart` / `collect` / `opUid` / `operateType` |
+
+**⑥ 其它容易踩的**
+
+- 分享落地页参数有两套，**别混**：多人房 `multishare` 用 `roomId + inviterUid + isFLT + roomType`；双人邀请页 `share` 用 `roomId + inviterId + songId`。
+- 匹配窗口是 `maxWaitTimeMills`（实测 30 秒），过窗未 ack 会话就过期。
+- 搜歌用 `/cloudsearch`（旧 `/search` 的结果没有专辑 `picUrl`，封面会全空）。
+- 房间页顶部那个「N 人在听」的绿色胶囊是 `rn-colisteners` 的**在听星环**（按歌曲找同听的人），**不是**多人一起听房间——两者接口撞名。
+- 昵称/uid 这类大 ID 一律按字符串处理（`JSON.parse` 会把 15 位以上的 ID 舍入）。
+- IM 文本偶发 latin1 乱码，需要修一下（`Buffer.from(s, 'latin1').toString('utf8')`）。
 
 ## 7. 跑测试
 

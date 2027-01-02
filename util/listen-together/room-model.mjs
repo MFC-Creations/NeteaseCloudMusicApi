@@ -79,6 +79,46 @@ const markSample = (room, ctx = {}) => {
   room.playback.sampledRtt = Math.max(0, tRecv - tSend)
 }
 
+/** 两段播放是不是同一首歌：优先比 songBizId，没有再比 songId。 */
+const sameSong = (a, b) => {
+  if (!a || !b) return false
+  const aBiz = String(a.songBizId || '')
+  const bBiz = String(b.songBizId || '')
+  if (aBiz && bBiz) return aBiz === bBiz
+  const aId = String(a.songId || '')
+  const bId = String(b.songId || '')
+  return aId !== '' && aId === bId
+}
+
+/**
+ * 播放采样准入：**旧版本 / 旧采样 / 同曲倒退** 一律忽略。
+ *
+ * - 版本更旧 → 整块忽略（旧帧会把进度倒拉回去）；
+ * - 同一首歌但 playedTime 变小 → 忽略（心跳乱序时很常见）；
+ * - 换成别的歌 → 接受（新歌的进度本来就比旧歌小）。
+ */
+const acceptPlayback = (room, incoming) => {
+  const cur = room.playback
+  if (
+    incoming.version !== undefined &&
+    cur.version &&
+    incoming.version < cur.version
+  ) {
+    return false
+  }
+  if (!room.playback.policy.noRewind) return true
+  const same = sameSong(cur.song, incoming.song)
+  if (
+    same &&
+    incoming.playedTime !== undefined &&
+    cur.playedTime !== undefined &&
+    incoming.playedTime < cur.playedTime
+  ) {
+    return false
+  }
+  return true
+}
+
 const setIf = (target, key, value) => {
   if (value === undefined || value === null) return false
   if (target[key] === value) return false
@@ -121,6 +161,7 @@ export function createRoom(init = {}) {
       waitSongCount: 0,
       version: 0, // roomPlaySongInfo.version，单调递增
       nextSongs: [], // 快照里的前 4 首预览，不是全量队列
+      policy: { noRewind: true }, // 同曲进度只前进不后退
     },
 
     // ── 集合 ────────────────────────────────────────────────
@@ -158,6 +199,9 @@ export function createRoom(init = {}) {
       },
       conflicts: [], // 采集中发现的字段冲突
     },
+  }
+  if (init && init.playbackPolicy) {
+    room.playback.policy = { ...room.playback.policy, ...init.playbackPolicy }
   }
   return Object.assign(room, init)
 }
@@ -266,8 +310,14 @@ export function applyStatusSnapshot(room, body, ctx = {}) {
 
   // 播放
   const incomingVersion = num(play.version)
-  if (incomingVersion && incomingVersion < room.playback.version) {
-    skipped.push('playback(version 落后)')
+  const incomingSong = normalizeSong(play.playSong)
+  const accepted = acceptPlayback(room, {
+    version: incomingVersion,
+    playedTime: num(play.playedTime),
+    song: incomingSong,
+  })
+  if (!accepted) {
+    skipped.push('playback(样本过期或倒退)')
   } else {
     const song = normalizeSong(play.playSong)
     if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
@@ -458,9 +508,15 @@ export function applyHeartbeat(room, body, ctx = {}) {
   const play = data.roomPlaySongInfo || {}
   const info = data.roomInfoDTO || {}
   const incomingVersion = num(play.version)
+  const incomingSong = normalizeSong(play.playSong)
+  const accepted = acceptPlayback(room, {
+    version: incomingVersion,
+    playedTime: num(play.playedTime),
+    song: incomingSong,
+  })
 
-  if (incomingVersion && incomingVersion < room.playback.version) {
-    skipped.push('playback(version 落后)')
+  if (!accepted) {
+    skipped.push('playback(样本过期或倒退)')
   } else {
     const song = normalizeSong(play.playSong)
     if (song && setIf(room.playback, 'song', song)) changed.push('playback.song')
@@ -788,17 +844,25 @@ export function applyImMessage(room, message, ctx = {}) {
     }
     case IM_TYPE.PLAYBACK: {
       const song = normalizeSong(payload.playSong)
+      const accepted = acceptPlayback(room, {
+        version: payload.version === undefined ? undefined : num(payload.version),
+        playedTime:
+          payload.playedTime === undefined
+            ? undefined
+            : num(payload.playedTime),
+        song,
+      })
+      if (!accepted) {
+        // 旧帧整块忽略：否则旧采样会把进度倒拉回去
+        skipped.push('playback(样本过期或倒退)')
+        break
+      }
       if (song && setIf(room.playback, 'song', song)) {
         changed.push('playback.song')
       }
       if (payload.version !== undefined) {
-        const version = num(payload.version)
-        if (version >= room.playback.version) {
-          room.playback.version = version
-          changed.push('playback.version')
-        } else {
-          skipped.push('playback(version 落后)')
-        }
+        room.playback.version = num(payload.version)
+        changed.push('playback.version')
       }
       if (payload.playedTime !== undefined) {
         room.playback.playedTime = num(payload.playedTime)
@@ -975,15 +1039,20 @@ export function applyMatchEvent(room, event, ctx = {}) {
 export function applySongMeta(room, meta, ctx = {}) {
   const changed = []
   if (!meta) return { changed, skipped: [] }
-  const artists = arr(meta.artists || meta.artist).map((artist) =>
+  // 兼容两种形状：归一化的 {title, artists, album, coverUrl, duration}
+  // 与 /song/detail(v3) 的 {name, ar[], al{}, dt}
+  const artists = arr(meta.artists || meta.ar || meta.artist).map((artist) =>
     typeof artist === 'string' ? artist : str(artist && artist.name),
   )
+  const album = meta.album && typeof meta.album === 'object' ? meta.album : meta.al
   room.playback.songMeta = {
     title: str(meta.title || meta.name),
     artists,
-    album: str(meta.album && meta.album.name ? meta.album.name : meta.album),
-    coverUrl: str(meta.coverUrl || (meta.album && meta.album.picUrl)),
-    duration: num(meta.duration),
+    album: str(album && album.name ? album.name : album),
+    coverUrl: str(
+      meta.coverUrl || (album && typeof album === 'object' ? album.picUrl : ''),
+    ),
+    duration: num(meta.duration || meta.dt),
   }
   room.meta.flags.songMetaMissing = false
   changed.push('playback.songMeta')

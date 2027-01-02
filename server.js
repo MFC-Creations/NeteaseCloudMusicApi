@@ -196,6 +196,14 @@ async function constructServer(moduleDefs) {
    * Serving static files
    */
   app.use(express.static(path.join(__dirname, 'public')))
+
+  // 多人一起听的**可复用数据层**（纯逻辑，浏览器与 Node 都能用）
+  // 浏览器：import from '/listen-together/room-model.mjs'
+  // Node：    require('@mf-creations/neteasecloudmusicapi/listen-together')
+  app.use(
+    '/listen-together',
+    express.static(path.join(__dirname, 'util', 'listen-together')),
+  )
   /**
    * CORS & Preflight request
    */
@@ -376,6 +384,13 @@ async function constructServer(moduleDefs) {
             }
           }
         }
+
+        // 上游往返时序：前端据此算精确 RTT（见 util/listen-together/sync.mjs）
+        res.set(
+          'X-LT-Sent-At',
+          String(moduleResponse.sentAt || Date.now()),
+        )
+        res.set('X-LT-Recv-At', String(moduleResponse.recvAt || Date.now()))
 
         const cookies = moduleResponse.cookie
         if (!query.noCookie) {

@@ -9,13 +9,18 @@
  *
  * 进度对齐的算法见 sync.mjs（纯函数，可单测）。
  */
-import { computeServerNow, needHardSeek, predictNext } from './sync.mjs'
+import {
+  computeServerNow,
+  needHardSeek,
+  predictNext,
+} from '/listen-together/sync.mjs'
 
 export function createPlayer({ api, onLog = () => {}, onState = () => {} } = {}) {
   const audio = new Audio()
   audio.preload = 'auto'
 
   const state = {
+    notReadyWarned: false,
     playlist: [], // [{ songId, title, artists, coverUrl, bizId }]
     index: -1,
     playing: false,
@@ -74,6 +79,12 @@ export function createPlayer({ api, onLog = () => {}, onState = () => {} } = {})
     if (!url) return
     try {
       await audio.play()
+      // 起播先对齐到房间位置（否则会从 0 开始播，再被硬 seek 拉过去）
+      if (state.lastSyncTarget !== null && state.lastSyncTarget !== undefined) {
+        if (seekTo(state.lastSyncTarget)) {
+          log(`起播对齐到 ${state.lastSyncTarget.toFixed(1)}s`)
+        }
+      }
       state.playing = true
       log(`播放：${song.title || song.songId}`)
     } catch (error) {
@@ -152,12 +163,13 @@ export function createPlayer({ api, onLog = () => {}, onState = () => {} } = {})
       const ok = seekTo(target)
       state.syncCount += 1
       state.lastSyncAt = Date.now()
-      log(
-        ok
-          ? `偏差 ${(target - local).toFixed(1)}s，已硬 seek 到 ${target.toFixed(1)}s`
-          : `偏差 ${(target - local).toFixed(1)}s，但音频还没就绪`,
-        ok ? '' : 'err',
-      )
+      if (ok) {
+        log(`偏差 ${(target - local).toFixed(1)}s，已硬 seek 到 ${target.toFixed(1)}s`)
+      } else if (!state.notReadyWarned) {
+        // 音频还没 load 完（用户还没点播放）——这不算错，提醒一次就够
+        state.notReadyWarned = true
+        log(`与房间差 ${(target - local).toFixed(1)}s，等开始播放后自动对齐`)
+      }
       emit()
       return { action: 'seek', target, diff: target - local }
     }

@@ -45,7 +45,12 @@ function auth(params) {
   return { ...params, cookie: state.cookie }
 }
 
-export async function get(path, params = {}) {
+/**
+ * @param {string} path
+ * @param {object} params
+ * @param {{sentAt?: number, recvAt?: number}} [timing] 传入后会被填上服务端往返时刻
+ */
+export async function get(path, params = {}, timing) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(auth(params))) {
     if (value === undefined || value === null || value === '') continue
@@ -55,6 +60,15 @@ export async function get(path, params = {}) {
   const url = `${path}?${query.toString()}`
   const response = await fetch(url, { credentials: 'include' })
   const text = await response.text()
+  if (timing) {
+    // 服务端把上游往返时刻放在响应头里，比浏览器自己量 fetch 更准
+    const sent = Number(response.headers.get('x-lt-sent-at'))
+    const recv = Number(response.headers.get('x-lt-recv-at'))
+    if (sent && recv) {
+      timing.sentAt = sent
+      timing.recvAt = recv
+    }
+  }
   let body
   try {
     body = parseJsonSafe(text)
@@ -70,7 +84,8 @@ const roomPath = (specialOperate) =>
   specialOperate ? '/listentogether/multi/special' : '/listentogether/multi/match'
 
 // ── 房间状态 ────────────────────────────────────────────────
-export const statusGet = () => get('/listentogether/multi/match/status/get')
+export const statusGet = (timing) =>
+  get('/listentogether/multi/match/status/get', {}, timing)
 
 /**
  * 查账号信息——用来判断登录态。
@@ -84,18 +99,18 @@ export const userAccount = () => get('/user/account')
 /** 严格模式：业务 code 非 200 一律当失败（浏览器 fetch 不会因 4xx 抛异常）。 */
 export const getStrict = (path, params) => get(path, params).then(ensureOk)
 
-export const heartbeat = (roomId) =>
-  get('/listentogether/multi/match/heartbeat', { roomId })
+export const heartbeat = (roomId, timing) =>
+  get('/listentogether/multi/match/heartbeat', { roomId }, timing)
 
-export const waitSongList = (roomId, page) =>
+export const waitSongList = (roomId, page, timing) =>
   get('/listentogether/multi/match/wait/song/list', {
     roomId,
     // 上游的 page 是 JSON 字符串，传对象要自己序列化
     page: typeof page === 'object' && page ? JSON.stringify(page) : page,
-  })
+  }, timing)
 
-export const roomUserList = (roomId) =>
-  get('/listentogether/multi/match/room/user/list', { roomId })
+export const roomUserList = (roomId, timing) =>
+  get('/listentogether/multi/match/room/user/list', { roomId }, timing)
 
 export const landingInfo = (roomId, inviterUid = '0') =>
   get('/listentogether/multi/landing/info', { roomId, inviterUid })
@@ -103,8 +118,12 @@ export const landingInfo = (roomId, inviterUid = '0') =>
 export const roomUserInfo = (roomId, userId) =>
   get('/listentogether/multi/match/room/user/info', { roomId, userId })
 
-export const msgHistory = (roomId, options = {}) =>
-  get(`${roomPath(options.specialOperate)}/msg/history`, { roomId, ...options })
+export const msgHistory = (roomId, options = {}, timing) =>
+  get(
+    `${roomPath(options.specialOperate)}/msg/history`,
+    { roomId, ...options },
+    timing,
+  )
 
 export const playedSongList = (roomId, options = {}) =>
   get('/listentogether/multi/match/played/song/list', { roomId, ...options })

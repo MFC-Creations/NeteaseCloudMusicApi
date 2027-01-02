@@ -3741,6 +3741,11 @@ type='1009' 获取其 id, 如`/search?keywords= 代码时间 &type=1009`
 >
 > **注意**：`specialOperate` 是服务端下发的当前值，可能随房间状态变化，不要当成常量缓存。
 
+> **⏱ 时序头**：响应里带 `X-LT-Sent-At` / `X-LT-Recv-At`（上游往返的发出/收到时刻，毫秒 epoch）。
+> 服务端的 `playedTime` 是在这个往返**途中**采到的，客户端要按
+> `playedTime + (now - sentAt) - (recvAt - sentAt) / 2` 换算成「服务端此刻应该播到」，
+> 直接用 `playedTime` 会慢半个 RTT。
+
 > **⚠️ 防缓存**
 > 本组接口全部返回动态数据。本仓库对 200 响应有 **2 分钟的服务端缓存**（按 URL 命中），所以所有请求 URL 必须追加 `?timestamp=<当前毫秒时间戳>`，否则 `status/get` 等接口会拿到旧数据，出现"接口调了但状态不刷新"的现象。浏览器侧再补一层 `Cache-Control: no-cache` 更稳。
 > 例外：`/im/service/*` 和 `/listentogether/multi/match/poll` 这类有状态的接口已经排除在缓存之外。
@@ -4332,6 +4337,26 @@ data.nextAddSongDuration: 0   // 单位秒；创建成功时为 0（可加歌）
 ```text
 /middle/im/chatroom/special/send
 ```
+
+#### 12.7 社交表情（聊天表情面板用）
+
+一起听聊天里的表情面板要用到这些接口（`/listentogether/emoticon/get` 是房间自带的表情，
+下面这组是网易云的自定义贴纸 / 评论表情）：
+
+| 接口 | 主要参数 | 说明 |
+|---|---|---|
+| `/social/emoji/groups` | `resourceType`（3=一起听房间，2=私信） | 自定义贴纸分组 |
+| `/social/emoji/groups/detail/page` | `emojiGroupId`、`cursor`、`size` | 分组内贴纸详情（分页） |
+| `/social/emoji/collect` | `emojiId`、`emojiGroupId` | 收藏表情到自己的贴纸组 |
+| `/social/emoji/cancel` | `emojiIds`（JSON 数组字符串） | 取消收藏 |
+| `/social/emoji/upload` | `imgs`（JSON 数组字符串） | 上传自定义贴纸 |
+| `/social/emoji/bff/home/all` | 无 | 全部贴纸（行内 `[表情名]` 映射用） |
+| `/social/emoji/bff/home/groups` | `resourceType` | 首页贴纸分组 |
+| `/social/emoji/bff/home/detail` | `groupId`、`type`、`scene` | 分组详情（`scene=comment` 是评论场景） |
+| `/comment/expression/list` | `updateTime` | 评论表情（按 updateTime 增量拉） |
+
+> 这些接口不在反作弊清单里，正常用 `eapi` 即可；返回里的大 ID 建议带
+> `preserveBigInt`（本仓库已默认对一起听相关接口开启）。
 
 #### 13. 多人一起听 - 获取聊天室地址
 

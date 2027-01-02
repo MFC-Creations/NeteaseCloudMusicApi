@@ -2737,6 +2737,63 @@ export function middle_im_chatroom_special_send(
   params: RequestBaseConfig,
 ): Promise<Response>
 
+export function social_emoji_groups(
+  params: {
+    resourceType?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_groups_detail_page(
+  params: {
+    emojiGroupId: string | number
+    cursor?: string
+    size?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_collect(
+  params: {
+    emojiId: string | number
+    emojiGroupId: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_cancel(
+  params: {
+    emojiIds?: string | number | string[]
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_upload(
+  params: {
+    imgs?: string | string[]
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_bff_home_all(
+  params: RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_bff_home_groups(
+  params: {
+    resourceType?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function social_emoji_bff_home_detail(
+  params: {
+    groupId?: string | number
+    type?: string | number
+    scene?: string
+  } & RequestBaseConfig,
+): Promise<Response>
+
+export function comment_expression_list(
+  params: {
+    updateTime?: string | number
+  } & RequestBaseConfig,
+): Promise<Response>
+
 export function im_service_link_info(
   params: {
     imScene?: string
